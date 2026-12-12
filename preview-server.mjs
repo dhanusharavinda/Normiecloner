@@ -1,0 +1,203 @@
+import { createReadStream } from 'node:fs'
+import { createInflateRaw } from 'node:zlib'
+import http from 'node:http'
+import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
+import { openPromise } from 'yauzl'
+import mime from 'mime-types'
+
+const sessions = new Map()
+let pending = 0
+const maxIdle = 4 * 60 * 1000
+const expire = setInterval(() => {
+  for (const s of sessions.values()) if (Date.now() - s.used > maxIdle) s.close()
+}, 15000)
+expire.unref()
+
+// Retain the production HTML for React-only pages. No archive code is run by the preview server.
+export async function saveRenderedPages(base, pages, put) {
+  for (let i = 1; i <= pages.length; i++) {
+    const response = await fetch(base + (i === 1 ? '/' : '/page-' + i), {
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!response.ok) throw Error('Missing rendered page')
+    const html = (await response.text())
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<link\b[^>]*href="\/_next\/[^"]+"[^>]*>/gi, '')
+    put('reference/preview-' + i + '.html', html)
+  }
+}
+
+const sourceFile =
+  /^(?:(?:components|pages)\/[\w./-]+\.(?:jsx?|tsx?)|public\/__capture\/page-\d+\.html|(?:next|postcss)\.config\.mjs|(?:package|capture|quality)\.json|styles\.css|TOUR\.md|public\/(?:index|page-\d+)\.css)$/
+async function read(s, name, limit) {
+  const entry = s.entries.get(name)
+  if (!entry || entry.uncompressedSize > limit) throw Error('File too large or missing')
+  const chunks = []
+  for await (const data of await s.zip.openReadStreamPromise(entry)) chunks.push(data)
+  return Buffer.concat(chunks).toString('utf8')
+}
+function partial(range, length) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+  if (!match || !length || (!match[1] && !match[2])) return null
+  const start = match[1] ? Number(match[1]) : Math.max(0, length - Number(match[2]))
+  const end = match[1] && match[2] ? Math.min(length - 1, Number(match[2])) : length - 1
+  return start <= end ? [start, end] : null
+}
+async function serve(s, req, res) {
+  const deny = (code = 403) => {
+    res.writeHead(code, { 'Content-Type': 'text/plain' })
+    res.end(code === 404 ? 'This page or file was not captured.' : 'Unavailable')
+  }
+  if (req.headers.host !== s.host || !['GET', 'HEAD'].includes(req.method) || req.headers['service-worker'])
+    return deny()
+  const url = new URL(req.url, s.base)
+  if (url.origin !== s.base) return deny()
+  const dest = req.headers['sec-fetch-dest']
+  const internal = req.headers['sec-fetch-site'] === 'same-origin'
+  if (!internal && !(dest === 'iframe' && url.searchParams.get('preview') === s.key)) return deny()
+  if (dest === 'document' || dest === 'serviceworker') return deny()
+  let path
+  try {
+    path = decodeURIComponent(url.pathname)
+  } catch {
+    return deny(400)
+  }
+  if (path.includes('\\') || path.includes('\0') || path.includes('/../')) return deny(400)
+  const route = s.routes.get(path) || s.routes.get(path.replace(/\/$/, ''))
+  const file = route || 'public' + path
+  const entry = s.entries.get(file)
+  if (!entry || entry.uncompressedSize > 512 * 1024 * 1024) return deny(404)
+  const decoder = file === 'public/__capture/classic-worker.js'
+  const scripts = s.interactive ? "'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:" : "'none'"
+  const policy = decoder
+    ? "default-src 'none'; script-src 'self' blob: 'unsafe-eval'; connect-src 'self' blob:; worker-src 'none'; frame-ancestors 'none'"
+    : "default-src 'none'; script-src " +
+      scripts +
+      "; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; base-uri 'self'; frame-ancestors " +
+      s.parent +
+      "; form-action 'none'; sandbox allow-scripts allow-same-origin"
+  const length = entry.uncompressedSize
+  const type = mime.lookup(file) || 'application/octet-stream'
+  const headers = {
+    'Content-Security-Policy': policy,
+    'Content-Type': mime.contentType(type) || type,
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    'Accept-Ranges': 'bytes',
+    'Content-Length': length,
+  }
+  let bounds
+  if (req.headers.range) {
+    bounds = partial(req.headers.range, length)
+    if (!bounds) {
+      res.setHeader('Content-Range', 'bytes */' + length)
+      return deny(416)
+    }
+    headers['Content-Range'] = 'bytes ' + bounds.join('-') + '/' + length
+    headers['Content-Length'] = bounds[1] - bounds[0] + 1
+  }
+  res.writeHead(bounds ? 206 : 200, headers)
+  if (req.method === 'HEAD' || length === 0) return res.end()
+  // Media requests frequently abort while another ZIP entry is being read.
+  // Use independent cancellable file streams instead of the shared ZIP reader queue.
+  if (entry.isEncrypted() || ![0, 8].includes(entry.compressionMethod) || !entry.compressedSize)
+    throw Error('Unsupported compression')
+  const { fileDataStart: start } = await s.zip.readLocalFileHeaderPromise(entry, { minimal: true })
+  if (res.destroyed) return
+  const input = createReadStream(s.file, { start, end: start + entry.compressedSize - 1 })
+  const streams = entry.compressionMethod === 8 ? [input, createInflateRaw()] : [input]
+  bounds ??= [0, length - 1]
+  async function* slice(chunks) {
+    const [start, end] = bounds
+    let offset = 0
+    for await (const chunk of chunks) {
+      if (offset + chunk.length > start) yield chunk.subarray(Math.max(0, start - offset), end + 1 - offset)
+      offset += chunk.length
+      if (offset > end) break
+    }
+  }
+  return pipeline(...streams, slice, res)
+}
+async function open(file, parent) {
+  const zip = await openPromise(file, { autoClose: false, strictFileNames: true })
+  const s = { file, zip, parent, entries: new Map(), routes: new Map(), key: randomUUID(), used: Date.now() }
+  s.close = () => {
+    sessions.delete(s.key)
+    s.server?.close()
+    s.server?.closeAllConnections()
+    zip.close()
+  }
+  try {
+    if (zip.entryCount > 30000) throw Error('Too many files')
+    for await (const entry of zip.eachEntry()) s.entries.set(entry.fileName, entry)
+    zip.on('error', s.close)
+    s.interactive = s.entries.has('public/__capture/page-1.html')
+    s.pages = []
+    for (let i = 1; i <= 5; i++) {
+      const name = s.interactive ? 'public/__capture/page-' + i + '.html' : 'reference/preview-' + i + '.html'
+      if (!s.entries.has(name)) break
+      const route = i === 1 ? '/' : '/page-' + i
+      s.routes.set(route, name)
+      s.pages.push(route)
+    }
+    if (s.interactive && s.entries.has('capture.json')) {
+      const manifest = JSON.parse(await read(s, 'capture.json', 16777216))
+      for (const { source, destination } of manifest.routes || []) {
+        if (/^\/__capture\/page-[1-5]\.html$/.test(destination)) s.routes.set(source, 'public' + destination)
+      }
+      for (const [source, destination] of Object.entries(manifest.assetRoutes || {})) {
+        if (typeof destination === 'string' && destination.startsWith('/'))
+          s.routes.set(source, 'public' + destination)
+      }
+    }
+    s.code = [...s.entries.keys()].filter((name) => sourceFile.test(name)).sort()
+    if (s.pages.length) {
+      s.server = http.createServer((req, res) => serve(s, req, res).catch(() => res.destroy()))
+      s.server.listen(0, '127.0.0.1')
+      await once(s.server, 'listening')
+      s.host = '127.0.0.1:' + s.server.address().port
+      s.base = 'http://' + s.host
+    }
+    sessions.set(s.key, s)
+    return { key: s.key, base: s.base, pages: s.pages, code: s.code, interactive: s.interactive }
+  } catch (error) {
+    s.close()
+    throw error
+  }
+}
+export async function previewAPI(req, u, origin, resolve, send) {
+  if (req.method !== 'POST' || req.headers.origin !== origin || req.headers['x-local'] !== '1')
+    return send({}, undefined, 403)
+  const op = u.searchParams.get('action')
+  if (op === 'open') {
+    if (sessions.size + pending >= 10)
+      return send({ error: 'Close an unused preview and try again.' }, undefined, 429)
+    const file = u.searchParams.get('file')
+    if (!/^[\w.-]+\.zip$/.test(file)) return send({ error: 'Invalid project name' }, undefined, 400)
+    pending++
+    try {
+      return send(await open(resolve(file), origin))
+    } catch {
+      return send({ error: 'Cannot open this archive. Check the ZIP or create a new build.' }, undefined, 400)
+    } finally {
+      pending--
+    }
+  }
+  const s = sessions.get(u.searchParams.get('key'))
+  if (!s) return send({ error: 'Preview expired. Reopen it to continue.' }, undefined, 410)
+  s.used = Date.now()
+  if (op === 'close') s.close()
+  else if (op === 'code') {
+    const name = u.searchParams.get('name')
+    if (!s.code.includes(name)) return send({ error: 'Unknown source file' }, undefined, 404)
+    if (s.entries.get(name).uncompressedSize > 2 * 1024 * 1024)
+      return send({ error: 'This file exceeds 2 MB. Download the ZIP to read it.' }, undefined, 413)
+    return send({ text: await read(s, name, 2097152) })
+  } else if (op !== 'keep') return send({}, undefined, 400)
+  return send({ ok: true })
+}

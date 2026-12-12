@@ -1,0 +1,190 @@
+import {pageData} from './page-data.mjs'
+import {remoteFiles} from './remote-files.mjs'
+import {createHash} from 'node:crypto'
+export function localPath(raw,origin){
+ const u=new URL(raw)
+ let p
+ // Decode filenames once for disk. Keep encoded separators and reserved characters out.
+ if(/%(?:2f|5c|25|2e)/i.test(u.pathname))return null
+ try{p=decodeURIComponent(u.pathname)}catch{return null}
+ if(u.origin!==origin||!/^\/(?:[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\/)*[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\.(js|mjs|wasm|json|css|webmanifest|webp|avif|png|jpe?g|gif|ico|svg|woff2?|ttf|otf|mp4|mp3|ogg|webm|wav|glb|gltf|bin|ktx2|hdr|vtt)$/iu.test(p)||p.split('/').some(part=>part==='..'||part==='.'||part.endsWith('.')||part.endsWith(' '))||p.length>205||/^\/(_next|__capture|api)\//i.test(p)||/\/(con|nul|prn|aux|lpt\d|com\d)([.\/]|$)/i.test(p))return null
+ return p
+}
+// Never write into Next's internal namespace. Rewrites expose just the exact files we captured.
+const isolated='/__source'
+export function reservedPath(raw,origin){
+ const u=new URL(raw)
+ if(u.origin!==origin||u.username||u.password)return null
+ const p=u.pathname
+ if(!/^\/(?:_next\/static\/(?:[\w.-]+\/)*[\w.~-]+\.(?:m?js|css|woff2?|ttf|otf|wasm|avif|webp|png|svg|jpe?g|gif|ico|mp4|webm|mp3|ogg|wav)|api\/media\/(?:[\w.-]+\/)*[\w.~-]+\.(?:avif|webp|png|svg|jpe?g|gif|mp4|webm|mp3|ogg|wav))$/i.test(p))return null
+ return localPath(origin+isolated+p,origin)
+}
+function storedPath(raw,origin){
+ return reservedPath(raw,origin)||localPath(raw,origin)
+}
+function validReservedType(key,mime){
+ if(!key.startsWith(isolated+'/'))return true
+ if(/\.m?js$/i.test(key))return /^(?:text|application)\/(?:javascript|ecmascript|x-javascript)\b/i.test(mime)
+ if(/\.css$/i.test(key))return /^text\/css\b/i.test(mime)
+ if(/\.(woff2?|ttf|otf)$/i.test(key))return /^(font\/|application\/(?:font-|octet-stream))/i.test(mime)
+ if(/\.wasm$/i.test(key))return /^application\/wasm\b/i.test(mime)
+ return /^(?:video|audio|image)\/(?!svg)/i.test(mime)||(/\.svg$/i.test(key)&&/^image\/svg\+xml/i.test(mime))
+}
+
+export function archive(){
+ const aliases=new Map(),components=pageData()
+ const remote=remoteFiles(localPath)
+ const entries=new Map(),docs=[],issues=new Set(),seen=new Set()
+ let total=0;const empty=new Map()
+ const add=(key,data)=>{
+  if(!key||!data.length)return
+  empty.delete(key)
+  if(entries.has(key)){
+   if(!entries.get(key).equals(data))issues.add('Multiple responses for '+key)
+   return
+  }
+  if(total+data.length>200000000||entries.size>=2500){issues.add('Archive limit reached');return}
+  entries.set(key,data);total+=data.length
+ }
+ async function observe(response,origin){
+  if(response.status()!==200||response.request().method()!=='GET')return
+  if(new URL(response.url()).origin!==origin)return remote.observe(response,origin)
+  if(/^text\/x-component\b/i.test(response.headers()['content-type']||''))return components.observe(response,origin)
+  const alias=reservedPath(response.url(),origin)
+  const key=alias||localPath(response.url(),origin)
+  if(alias&&!validReservedType(alias,response.headers()['content-type']||''))return
+  if(!alias&&key?.startsWith(isolated+'/'))return
+  if(!key||seen.has(response.url())||Number(response.headers()['content-length'])>40000000)return
+  if(!['script','fetch','xhr','other','manifest','image','stylesheet','font','media'].includes(response.request().resourceType()))return
+  if(/text\/html/.test(response.headers()['content-type']))return
+  try{
+   const data=await response.body()
+   if(!data.length){if(!entries.has(key))empty.set(key,response.url());return}
+   if(data.length>40000000)return
+   seen.add(response.url())
+   add(key,data)
+   if(alias&&entries.has(key))aliases.set(new URL(response.url()).pathname,alias)
+  }catch{}
+ }
+ async function record(res,i){
+  const bytes=await res.body()
+  const u=new URL(res.url())
+  if(bytes.length>12000000)throw Error('HTML exceeds playback limit')
+  docs[i]={origin:u.origin,path:u.pathname,bytes}
+ }
+ function write(assets,put){
+  for(const [u,a] of assets)for(const d of docs)if(a.type!=='stylesheet'){
+   const key=localPath(u,d.origin)
+   if(key&&!key.startsWith(isolated+'/'))add(key,a.data)
+  }
+  for(const key of empty.keys())if(!entries.has(key))issues.add('Could not save '+key)
+  const styles=new Map()
+  const localized=remote.install(docs,add,issues,styles)
+  const pageRecords=components.install(docs,add,styles)
+  const decoder=[...entries.keys()].some(k=>k.endsWith('/basis_transcoder.wasm'))
+  if(decoder){
+   put('public/__capture/worker-init.js',"(() => {\n const Native = window.Worker\n if(!Native)return\n const DecoderCode=new WeakSet()\n const BaseBlob=window.Blob\n window.Blob=class extends BaseBlob{\n  constructor(parts,opts){super(parts,opts);if(Array.isArray(parts)&&parts.some(p=>typeof p===\"string\"&&p.includes(\"createNamedFunction\")&&/basis/i.test(p)))DecoderCode.add(this)}\n }\n const blobs=new Set()\n const create=URL.createObjectURL.bind(URL)\n const revoke=URL.revokeObjectURL.bind(URL)\n URL.createObjectURL=function(object){\n  const url=create(object)\n  if(DecoderCode.has(object))blobs.add(url)\n  return url\n }\n URL.revokeObjectURL=function(url){blobs.delete(url);return revoke(url)}\n window.Worker=class extends Native{\n  constructor(url,options){\n   const local=blobs.has(String(url))&&options?.type!=='module'\n   super(local?'/__capture/classic-worker.js#'+encodeURIComponent(url):url,options)\n  }\n }\n})()\r\n")
+   put('public/__capture/classic-worker.js',"const src=decodeURIComponent(self.location.hash.slice(1))\nif(!src.startsWith('blob:'+self.location.origin+'/'))throw Error('Expected a local worker')\nimportScripts(src)\r\n")
+  }
+  const routes=[]
+  for(const [index,d] of docs.entries()){
+   const route=index?'/page-'+(index+1):'/'
+   const file='/__capture/page-'+(index+1)+'.html'
+   const head=d.bytes.toString('utf8')
+   const preload=(pageRecords.length?'<script src="/__capture/page-data.js"></script>':'')+(decoder?'<script src="/__capture/worker-init.js"></script>':'')+[...entries.keys()].filter(p=>/\.woff2?$/i.test(p)&&!head.includes('href="'+p+'"')).slice(0,4).map(p=>'<link rel="preload" as="font" crossorigin href="'+p+'">').join('')
+   const markup=preload&&!head.includes('\uFFFD')?head.replace(/<head(?:\s[^>]*)?>/i,m=>m+preload):d.bytes
+   put('public'+file,markup)
+   routes.push({source:route,destination:file})
+   if(d.path!==route&&/^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/i.test(d.path)&&!/^\/(api|_next|__capture|snapshot|page-\d+)(\/|$)/.test(d.path)&&!routes.some(r=>r.source===d.path))routes.push({source:d.path,destination:file})
+  }
+  for(const [key,bytes] of entries){
+   if(/\.css$/i.test(key)){
+    const css=bytes.toString('utf8').replace(/@import\s*(?:url\(\s*)?["'](https?:\/\/[^"']+)["']\s*\)?[^;]*;/gi,(m,url)=>{
+     const parsed=new URL(url)
+     if(docs.some(d=>d.origin===parsed.origin)&&entries.has(parsed.pathname))return '@import url("'+parsed.pathname+'");'
+     issues.add('Skipped remote stylesheet: '+parsed.hostname)
+     return ''
+    })
+    entries.set(key,Buffer.from(css))
+   }
+   put('public'+key,entries.get(key))
+  }
+  const mediaHosts=new Set()
+  for(const doc of docs){
+   const html=doc.bytes.toString('utf8')
+   for(const match of html.matchAll(/<(?:img|video|source|audio)\b[^>]*?\b(?:src|poster)=["'](https:\/\/[^"']+)/gi)){
+    try{
+     const u=new URL(match[1])
+     if(u.origin!==doc.origin&&!u.port&&!u.username&&!u.password&&/^[a-z0-9.-]+\.[a-z]{2,}$/.test(u.hostname)&&!/\.(local|internal|localhost)$/.test(u.hostname))mediaHosts.add(u.origin)
+    }catch{}
+   }
+  }
+  const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; media-src 'self' blob: data:; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
+  put('next.config.mjs',[
+   'const routes = '+JSON.stringify(routes,null,2),
+   'const assetRoutes = '+JSON.stringify([...aliases].map(([source,destination])=>({source,destination}))),
+   'const mediaOrigins = '+JSON.stringify([...mediaHosts]),
+   'const allowMedia = ["dev:media","start:media"].includes(process.env.npm_lifecycle_event)',
+   'const offlinePolicy = '+JSON.stringify(policy),
+   'const policy = allowMedia ? offlinePolicy.replace(/(img-src|media-src) /g, key=>key+mediaOrigins.join(" ")+" ") : offlinePolicy',
+   'const decoder = '+JSON.stringify(decoder),
+   'const workerPolicy = '+JSON.stringify("default-src 'none'; script-src 'self' blob: 'unsafe-eval'; connect-src 'self' blob:; worker-src 'none'"),
+   'export default {devIndicators:false,outputFileTracingRoot:process.cwd(),',
+   ' async rewrites(){return {beforeFiles:[...routes,...assetRoutes]}},',
+   ' async headers(){const result=[...routes.map(r=>r.source),...new Set(routes.map(r=>r.destination))].map(source=>({source,headers:[{key:"Content-Security-Policy",value:policy},{key:"Referrer-Policy",value:"no-referrer"}]}));if(decoder)result.push({source:"/__capture/classic-worker.js",headers:[{key:"Content-Security-Policy",value:workerPolicy}]});return result}',
+   '}'
+  ].join('\n'))
+  const hosts=new Set()
+  for(const d of docs){
+   for(const m of d.bytes.toString().matchAll(/<(?:script|iframe|img|video|source)\b[^>]*?\bsrc=["'](https?:\/\/[^"']+)/gi)){
+    try{const u=new URL(m[1]);if(u.origin!==d.origin)hosts.add(u.hostname)}catch{}
+   }
+  }
+  for(const h of hosts)issues.add('External resource blocked: '+h)
+  const manifest={pageRecords,assetRoutes:Object.fromEntries(aliases),localized,mediaOrigins:[...mediaHosts],mode:'interactive',routes,issues:[...issues],files:[...entries].map(([file,bytes])=>({file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}))}
+  put('capture.json',JSON.stringify(manifest,null,2))
+  put('TOUR.md','# Interactive capture\n\nRun npm install, then npm run dev. Visit http://127.0.0.1:3000/. Use npm run build then npm start for production preview.\n\n'+docs.map((p,i)=>'- '+p.origin+p.path+' → '+(i?'/page-'+(i+1):'/')+' · React snapshot at /snapshot'+(i?'-'+(i+1):'')).join('\n')+'\n\nThe main routes serve captured HTML and same-origin browser files from public. These are compiled assets. Their scripts execute in the browser. Only open trusted captures in an isolated profile. External APIs, forms, embedded frames, service workers, and unobserved assets may not work. '+(mediaHosts.size?'For trusted captures only, npm run dev:media or npm run start:media permits images and video over the internet from '+[...mediaHosts].join(', ')+'. This shares your IP address with those hosts.':'')+' See capture.json for the recorded resources. Use only where authorized.\n\nEdit JSX in components and pages/snapshot*.jsx to change the separate React version. These edits do not change interactive playback. npm run check compares initial viewports with the reference captures. Set PREVIEW_URL if needed. An exit status of 1 means a review is needed. Read comparison.json for layout, blocked services, browser errors and pixel differences. Animations can change frame by frame.')
+  return manifest
+ }
+ async function supplement(page){
+  const origin=new URL(page.url()).origin
+  const target=new Set(await page.evaluate(()=>[...document.querySelectorAll('link[rel~="icon"],link[rel="modulepreload"],link[rel="preload"],link[rel="prefetch"]')].map(e=>e.href)))
+  // Hydration can remove preload and prefetch links from the active DOM.
+  for(const d of docs){
+   if(d.origin!==origin)continue
+   for(const [tag] of d.bytes.toString().matchAll(/<link\b[^>]{1,1800}>/gi)){
+    if(!/\brel=["'](?:prefetch|preload|modulepreload)["']/i.test(tag))continue
+    const href=tag.match(/\bhref=["']([^"']+)["']/i)?.[1]
+    if(href)try{target.add(new URL(href.replaceAll('&amp;','&'),d.origin+d.path).href)}catch{}
+   }
+  }
+  const variants=await page.evaluate(()=>[...new Set([...document.querySelectorAll('img[src],img[srcset],picture source[srcset]')].flatMap(img=>[img.src,...img.srcset.split(',').map(v=>v.trim().split(/\s+/)[0])]).filter(v=>v&&!v.startsWith('data:')))].slice(0,120))
+  for(const ref of variants){try{target.add(new URL(ref,page.url()).href)}catch{}}
+  for(const d of docs){
+   if(d.origin!==origin)continue
+   for(const hit of d.bytes.toString().matchAll(/(?:^|["'\s(\\])((?:\/)?_next\/static\/[\w.~/-]+\.(?:js|css|woff2?|ttf|otf)|\/api\/media\/[\w.~/-]+\.(?:webp|avif|png|jpe?g|gif))(?:\?[^"'\s\\)]*)?/gi)){
+    const u=new URL('/'+hit[1].replace(/^\//,''),origin)
+    if(reservedPath(u.href,origin)&&![...target].some(x=>x.split('?')[0]===u.href))target.add(u.href)
+   }
+  }
+  for(const [path,data] of entries){
+   if(!/\.m?js$/.test(path)||data.length>5000000)continue
+   if(path.startsWith(isolated+'/_next/static/')){
+    for(const match of data.toString().matchAll(/["'](?:\/_next\/)?(static\/chunks\/[\w.~/-]+\.(?:js|css))["']/g)){
+     const u=origin+'/_next/'+match[1]
+     if(reservedPath(u,origin))target.add(u)
+    }
+   }
+   for(const match of data.toString().matchAll(/\bimport\s*\(\s*["'](\.{0,2}\/[a-z0-9./_-]+\.m?js)["']\s*\)/gi)){
+    target.add(new URL(match[1],origin+(path.startsWith(isolated+"/")?path.slice(isolated.length):path)).href)
+   }
+  }
+  for(const url of empty.values())if(new URL(url).origin===origin)target.add(url)
+  const more=[...target].filter(u=>{try{const key=storedPath(u,origin);return key&&!entries.has(key)&&/\.(ico|png|svg|webp|avif|jpe?g|m?js|css|woff2?)$/i.test(key)}catch{return false}}).slice(0,100)
+  await page.evaluate(urls=>Promise.allSettled(urls.map(async u=>{
+   const r=await fetch(u,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(9000)})
+   if(r.ok&&Number(r.headers.get('content-length'))<8000000)await r.arrayBuffer()
+  })),more)
+ }
+ return {record,observe,write,supplement,warn:s=>issues.add(s)}
+}

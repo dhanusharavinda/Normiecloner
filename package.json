@@ -1,0 +1,21 @@
+{
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "fflate": "^0.8.4",
+    "mime-types": "^3.0.2",
+    "parse5": "^8.1.1",
+    "playwright-core": "^1.66.0",
+    "pngjs": "^7.0.0",
+    "prettier": "^3.10.2",
+    "property-information": "^7.2.0",
+    "yauzl": "^3.4.0"
+  },
+  "name": "normie",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test archive-assets.test.mjs next-assets.test.mjs quality.test.mjs preview.test.mjs metadata.test.mjs",
+    "setup": "node setup.mjs"
+  },
+  "private": true
+}
