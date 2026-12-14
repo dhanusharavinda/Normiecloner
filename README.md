@@ -21,11 +21,22 @@ npm.cmd start
 
 ## Portfolio studio
 
-Open [Portfolio studio](http://127.0.0.1:4177/studio). Choose a template or enter an authorised public URL. Upload a résumé or paste a short profile to generate a draft. Text-based PDFs, DOCX and TXT are read in the browser. Scanned documents need pasted text. The server receives text for matching and briefly holds the mapped result in memory. Optional OpenAI matching sends a limited text excerpt under [OpenAI's API data controls](https://developers.openai.com/api/docs/guides/your-data). The editor saves drafts on this device. Published fields and images are saved in SQLite. Clearing local browser cookies loses ownership of local links.
+Open [Portfolio studio](http://127.0.0.1:4177/studio). The local interactive builder also offers **Make this my portfolio** on a completed result.
 
-The importer measures type, colour, layout, section order and motion. The renderer uses Normie's own components and effects. Choose the holographic motion preset and upload a portrait to apply a CSS effect to your own photo. Interactive ZIP playback is the separate option for preserving original browser scripts. Portfolio editing supports a portrait, two projects, contact links, experience, education, skills and section reordering. Click a preview element to find its field. Only filled fields appear on the site.
+1. Enter a public website URL, reuse a saved interactive build locally or choose one of ten templates. A URL runs the single-page interactive capture and production verification used by the ZIP builder. The Studio checks the offline page for loading errors and blank output, measures rendered elements and shows a still preview. An unusable capture blocks matching. Templates supply their editable slots directly.
+2. Upload a text-based PDF, DOCX or TXT résumé (up to 5 MB). Review the extracted text and trim it if needed to 9,000 characters and 160 lines. Add an optional photo. Scanned documents need a text version.
+3. AI matches résumé evidence to representative page elements. It can ask up to three questions at a time about missing details. Answer in your own words or skip optional items. A name and headline are required. No manual matching fallback runs if AI fails.
+4. Compare the original with your portfolio, click the preview to edit and use **Review and publish** to create a link. The editor supports two projects, professional links, experience, education, skills, a portrait and section ordering.
 
-Each account gets 10 credits per UTC calendar month. A successful reference import or optional AI match costs one credit, including when combined. Templates, local text matching, edits and publishing are free. The local ZIP builder is a separate single-user tool. The OpenAI checkbox appears when the server has `OPENAI_API_KEY` set in its environment. Optional `OPENAI_MODEL` selects a compatible Responses model. The opt-in request selects lines from a bounded résumé excerpt. Check the content for personal information before sending.
+The renderer rebuilds supported portfolio elements using measured geometry, typography and visual styling. An AI-matched WebGL portrait uses an original animated particle effect with the applicant's photo or initials. The public page excludes copied scripts, forms, original media and arbitrary HTML. It cannot reproduce every interaction or edit objects inside a third-party WebGL scene.
+
+### AI and privacy
+
+Set `OPENAI_API_KEY` in the server environment to use the Responses API. The default model is `gpt-6-luna`. Optional `OPENAI_MODEL` selects another compatible structured-output model. For local inference, run Ollama on loopback port 11434 with an installed model and set `NORMIE_OLLAMA_MODEL` to its name. This takes precedence over OpenAI. The local desktop server defaults to `qwen3.5:9b` when neither variable is set. The hosted server requires an explicit provider. Normie never installs a model or switches providers on failure.
+
+The browser reads the file. The server processes extracted text, design labels and answers in memory. OpenAI mode sends these to OpenAI with `store: false`, subject to [API data controls](https://developers.openai.com/api/docs/guides/your-data). The portrait stays in the editor until publishing. Inactive interviews expire after about 20 minutes. The browser saves the draft locally. The server stores account and credit records and saves published fields and images in SQLite. Clearing local browser cookies loses ownership of local links.
+
+Each owner has 10 credits per UTC calendar month. A completed AI-generated draft costs one credit, including follow-up answers. Checking a clone, failed matches, edits and publishing cost no credits. The local ZIP builder remains a separate single-user tool.
 
 ### Self-hosted portfolios
 

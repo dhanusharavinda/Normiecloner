@@ -27,7 +27,7 @@ for (const subnet of [
 }
 blocked.addAddress('168.63.129.16') // Azure platform virtual address
 
-function publicURL(value) {
+export function publicURL(value) {
   const url = new URL(value)
   if (
     !['http:', 'https:'].includes(url.protocol) ||
@@ -53,17 +53,17 @@ async function resolvePublic(host) {
 
 // Node owns all network I/O. Connect directly to the vetted IP and keep the original
 // hostname for certificate verification, SNI and HTTP routing. Recheck each redirect.
-function captureNetwork(signal) {
+export function captureNetwork(signal, { maxBytes = 16_000_000, maxFile = 4_000_000, maxRequests = 100 } = {}) {
   const addresses = new Map()
   const options = { keepAlive: true, maxTotalSockets: 8, timeout: 5000 }
   const agents = { 'http:': new http.Agent(options), 'https:': new https.Agent(options) }
   let requests = 0
-  let bytesLeft = 16_000_000
+  let bytesLeft = maxBytes
 
   async function get(input) {
     let url = publicURL(input)
     for (let hop = 0; hop <= 4; hop++) {
-      if (++requests > 100 || bytesLeft <= 0) throw Error('Request limit')
+      if (++requests > maxRequests || bytesLeft <= 0) throw Error('Request limit')
       if (!addresses.has(url.hostname)) {
         if (addresses.size >= 16) throw Error('Host limit')
         addresses.set(url.hostname, resolvePublic(url.hostname))
@@ -93,7 +93,7 @@ function captureNetwork(signal) {
       }
       if (
         response.statusCode !== 200 ||
-        Number(headers['content-length']) > 4_000_000 ||
+        Number(headers['content-length']) > maxFile ||
         (headers['content-encoding'] && headers['content-encoding'] !== 'identity')
       ) {
         response.destroy()
@@ -104,7 +104,7 @@ function captureNetwork(signal) {
       for await (const chunk of response) {
         size += chunk.length
         bytesLeft -= chunk.length
-        if (size > 4_000_000 || bytesLeft < 0) throw Error('Resource too large')
+        if (size > maxFile || bytesLeft < 0) throw Error('Resource too large')
         chunks.push(chunk)
       }
       const allowed = {}
@@ -126,7 +126,7 @@ function trackMotion() {
   }
 }
 
-async function sampleDesign() {
+export async function sampleDesign() {
   const visible = (element) => {
     const rect = element.getBoundingClientRect()
     return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility !== 'hidden'

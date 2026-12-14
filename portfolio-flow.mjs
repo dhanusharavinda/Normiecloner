@@ -1,0 +1,217 @@
+import { createHash } from 'node:crypto'
+import { captureQueue, createQueue } from './queue.mjs'
+import { templates, cleanProject } from './portfolio/model.mjs'
+import { personalize } from './portfolio-ai.mjs'
+import { templateSource } from './portfolio-source.mjs'
+import { mappedLayout } from './portfolio/layout.mjs'
+
+const hash = (text) => createHash('sha256').update(text).digest('hex')
+const uuid = /^[a-f0-9-]{36}$/
+const ttl = 20 * 60 * 1000
+function fail(status, message) {
+  throw Object.assign(Error(message), { status })
+}
+
+// Share only public, verified designs. Keep all applications, answers and
+// personalized results keyed by their owner and outside the capture cache.
+function designs(read) {
+  const cache = new Map(),
+    pending = new Map()
+  return async (address, progress) => {
+    const key = hash(address)
+    if (cache.get(key)?.until > Date.now()) return cache.get(key).value
+    if (!pending.has(key)) {
+      const listeners = new Set([progress])
+      const notify = (status) => {
+        for (const listener of listeners) listener(status)
+      }
+      const task = captureQueue(
+        () => read(address, notify),
+        (pos) => notify('Queued for capture · ' + pos),
+      )
+        .then((value) => {
+          if (!value?.elements?.length || !value.preview?.length) throw Error('Empty capture')
+          cache.delete(key)
+          cache.set(key, { value, until: Date.now() + 600000 })
+          if (cache.size > 32) cache.delete(cache.keys().next().value)
+          return value
+        })
+        .finally(() => pending.delete(key))
+      pending.set(key, { task, listeners })
+    }
+    const group = pending.get(key)
+    group.listeners.add(progress)
+    return group.task
+  }
+}
+
+export function createFlow({ read, hosted, mapper, left, spend, credited, month }) {
+  const sources = new Map(),
+    jobs = new Map(),
+    readDesign = designs(read)
+  const localModel =
+    process.env.NORMIE_OLLAMA_MODEL?.trim() ||
+    (!hosted && !process.env.OPENAI_API_KEY?.trim() ? 'qwen3.5:9b' : '')
+  const ai = localModel ? 'ollama' : process.env.OPENAI_API_KEY?.trim() || mapper ? 'openai' : ''
+  const match = mapper || ((request) => personalize(request, { ollamaModel: localModel }))
+  const queue = createQueue(localModel && !mapper ? 1 : 3)
+  const expiry = setInterval(() => {
+    for (const [owner, job] of jobs) if (job.expires < Date.now()) jobs.delete(owner)
+    for (const [owner, source] of sources)
+      if (source.expires < Date.now() && jobs.get(owner)?.state !== 'working') sources.delete(owner)
+  }, 60000)
+  expiry.unref()
+
+  function check(owner, body, stage) {
+    if (typeof body.requestId !== 'string' || !uuid.test(body.requestId)) fail(400, 'Invalid request ID.')
+    const last = jobs.get(owner)
+    if (last?.id === body.requestId && last.stage === stage) return last
+    if (credited.get(owner, body.requestId)) fail(409, 'This request has already completed.')
+    if (last?.state === 'working') fail(409, 'Your previous request is still running.')
+    if (!last && jobs.size >= 256) fail(429, 'Too many requests. Try again shortly.')
+    if (!left(owner)) fail(429, 'All 10 credits used. You can still edit and publish.')
+  }
+
+  function run(owner, body, stage, status, task) {
+    const job = { id: body.requestId, stage, status, state: 'working' }
+    jobs.set(owner, job)
+    Promise.resolve()
+      .then(() => task(job))
+      .catch((error) => {
+        job.state = 'failed'
+        job.message =
+          stage === 'prepare'
+            ? 'The clone could not be verified. Check the URL or choose a different saved build. No credit used.'
+            : error.status === 503
+              ? !hosted && localModel
+                ? 'Start Ollama with the configured model and retry. Your résumé is still here.'
+                : 'AI matching is unavailable. Check the server model configuration.'
+              : error.status === 429
+                ? 'AI matching is busy. Please retry.'
+                : error.status === 400
+                  ? 'Check the length and format of your résumé and answers.'
+                  : 'AI could not finish matching. Retry with your résumé or a shorter excerpt. No credit used.'
+      })
+      .finally(() => {
+        job.expires = Date.now() + (stage === 'prepare' ? ttl : 180000)
+      })
+    return job
+  }
+
+  function prepare(owner, body) {
+    const prior = check(owner, body, 'prepare')
+    if (prior) return prior
+    const url = typeof body.url === 'string' ? body.url.trim() : ''
+    const file = typeof body.file === 'string' ? body.file : ''
+    const template = Number.isInteger(body.template) && !!templates[body.template]
+    if (
+      Number(!!url) + Number(!!file) + Number(template) !== 1 ||
+      url.length > 4096 ||
+      (url && !/^https?:\/\//i.test(url)) ||
+      (file && (hosted || !/^[\w.-]+\.zip$/.test(file)))
+    )
+      fail(400, 'Choose one design source.')
+    sources.delete(owner)
+    return run(owner, body, 'prepare', template ? 'Preparing template' : 'Starting capture', async (job) => {
+      const design = template
+        ? templateSource(body.template)
+        : await readDesign(file ? 'archive:' + file : url, (status) => {
+            job.status = status
+          })
+      const { host, elements, preview } = design
+      sources.set(owner, { id: job.id, design, expires: Date.now() + ttl, round: 0 })
+      Object.assign(job, {
+        state: 'ready',
+        host,
+        count: elements.length,
+        template: design.template,
+        file: design.file,
+        preview: preview ? 'data:image/jpeg;base64,' + preview.toString('base64') : undefined,
+      })
+    })
+  }
+
+  function generate(owner, body) {
+    const prior = check(owner, body, 'match')
+    if (prior) return prior
+    const source = sources.get(owner)
+    if (!source || source.id !== body.sourceId || source.expires < Date.now())
+      fail(409, 'Prepare the clone or template again before matching.')
+    if (!ai) fail(503, 'AI matching needs a configured server model.')
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (!text || text.length > 9000) fail(400, 'Add a résumé excerpt of up to 9,000 characters.')
+    const questions = source.questions || []
+    const answers = body.answers ?? []
+    if (
+      !Array.isArray(answers) ||
+      answers.length !== questions.length ||
+      answers.some(
+        (v, i) =>
+          typeof v !== 'string' ||
+          v.length > 2000 ||
+          (!v.trim() && ['name', 'headline'].includes(questions[i].field)),
+      )
+    )
+      fail(400, 'Please answer the required questions.')
+    if (source.round && (source.digest !== hash(text) || body.round !== source.round))
+      fail(409, 'Your résumé changed. Restart matching to use the new version.')
+    const period = month()
+    const { design } = source
+    const pairs = questions.map((item, i) => ({ question: item.question, answer: answers[i] }))
+    const history = [...(source.history || []), ...pairs]
+    return run(
+      owner,
+      body,
+      'match',
+      source.round ? 'Applying your answers' : 'Matching your résumé to the design',
+      async (job) => {
+        const result = await queue(
+          () => {
+            job.status = source.round ? 'Applying your answers' : 'Matching your résumé to the design'
+            return match({
+              text,
+              elements: design.elements,
+              questions,
+              answers: history,
+              final: source.round > 0,
+            })
+          },
+          (pos) => {
+            job.status = 'Queued for AI matching · ' + pos
+          },
+        )
+        if (result.questions?.length) {
+          if (source.round >= 3) {
+            throw Error('Too many unanswered questions')
+          }
+          source.questions = result.questions
+          source.history = history
+          source.digest = hash(text)
+          source.expires = Date.now() + ttl
+          source.round++
+          Object.assign(job, { state: 'questions', questions: result.questions, round: source.round })
+          return
+        }
+        const fields = cleanProject({ fields: result.fields }).fields
+        if (!fields.name || !fields.headline || !Object.keys(result.bindings).length)
+          throw Error('Incomplete mapping')
+        const layout =
+          design.template === undefined
+            ? mappedLayout(design.elements, result.bindings, design.theme)
+            : undefined
+        if (design.template === undefined && !layout?.length) throw Error('Empty layout')
+        const project = cleanProject({ fields, theme: design.theme, layout, generation: source.id })
+        spend.run(owner, source.id, period)
+        sources.delete(owner)
+        Object.assign(job, {
+          state: 'done',
+          project,
+          template: design.template,
+          matches: Object.keys(result.bindings).length,
+          remaining: left(owner),
+        })
+      },
+    )
+  }
+  return { ai, jobs, prepare, generate, close: () => clearInterval(expiry) }
+}

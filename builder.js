@@ -114,6 +114,8 @@ function reveal(item, fresh = false) {
   if (item.quality) $('contents').append(el('span', 'quality.json'))
   link($('get'), item)
   link($('fastDownload'), item)
+  $('useClone').href = '/studio?clone=' + encodeURIComponent(item.file)
+  $('useClone').hidden = item.mode !== 'interactive'
   startStudio(item, fresh)
   $('filename').replaceChildren(document.createTextNode(item.file + ' '), el('b', '· ' + size(item.bytes)))
   const facts = []

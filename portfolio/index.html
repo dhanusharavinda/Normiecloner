@@ -28,42 +28,85 @@
         <div class="scroll">
           <div id="notice" role="status" hidden></div>
           <div id="start">
-            <h2>Make it yours</h2>
-            <p>Start with a design you like. Add a résumé to fill in the details.</p>
-            <form id="import">
-              <label for="reference">Website URL</label>
-              <input
-                id="reference"
-                inputmode="url"
-                autocomplete="off"
-                placeholder="https://your-site.com"
-                maxlength="4096"
-              />
-              <p class="hint">Use a public page you can reuse. We match its layout, colours and motion.</p>
-              <label for="template">Or choose a template</label>
-              <select id="template"></select>
-              <label for="file">Your details (required)</label>
-              <label class="upload" for="file">
-                <strong id="fileName">Choose or drop a file</strong>
-                <span>PDF, DOCX or TXT · Up to 5 MB</span>
-                <input type="file" id="file" accept=".txt,.pdf,.docx" />
-              </label>
-              <label for="resume">Or paste résumé text or a short profile</label>
-              <textarea
-                id="resume"
-                placeholder="Name, target role, skills, projects and relevant links…"
-                rows="4"
-                maxlength="32000"
-                autocomplete="off"
-              ></textarea>
-              <button type="button" class="quiet" id="clear" hidden>Clear résumé</button>
-              <label id="aiRow" class="check" hidden
-                ><input type="checkbox" id="useAI" />Use OpenAI to match résumé excerpts to portfolio fields. OpenAI may keep excerpts in abuse monitoring logs for up to 30 days by default.</label
-              >
-              <p class="hint" id="privacy">
-                Your résumé file stays in your browser. Normie processes the text temporarily to make your draft. Your draft is saved on this device. When you publish, Normie stores and displays the portfolio details and images you approved.
-              </p>
-              <button id="create" class="primary" disabled>Create draft</button>
+            <div class="steps" aria-label="Portfolio progress">
+              <span>Design</span><span>Résumé</span><span>Match</span><span>Review</span>
+            </div>
+            <form id="import" autocomplete="off">
+              <div id="source">
+                <h2>Choose your design</h2>
+                <p>We’ll build and test the page before asking for your résumé.</p>
+                <label for="reference">Website URL</label>
+                <input id="reference" inputmode="url" placeholder="https://your-site.com" maxlength="4096" />
+                <div id="library" hidden>
+                  <label for="savedClone">Or reuse a saved clone</label>
+                  <select id="savedClone">
+                    <option value="">Choose a build</option>
+                  </select>
+                </div>
+                <label for="template">Or start with a template</label>
+                <select id="template">
+                  <option value="">Choose a template</option>
+                </select>
+                <button id="prepare" class="primary" type="submit" disabled>Clone and verify</button>
+                <p class="hint">
+                  A URL starts a full interactive build. This can take a few minutes. Templates are ready
+                  immediately.
+                </p>
+              </div>
+              <div id="verified" hidden>
+                <strong id="sourceName"></strong>
+                <div id="sourceInfo"></div>
+              </div>
+              <div id="upload" hidden>
+                <h2>Add your résumé</h2>
+                <p>AI will match your details to the elements in this design.</p>
+                <label class="upload" for="file">
+                  <strong id="fileName">Choose or drop a file</strong>
+                  <span>PDF, DOCX or TXT · Up to 5 MB</span>
+                  <input type="file" id="file" accept=".txt,.pdf,.docx" />
+                </label>
+                <div id="excerpts" hidden>
+                  <details id="extract">
+                    <summary>Review extracted text</summary>
+                    <textarea id="resume" aria-label="Résumé text" rows="7" maxlength="32000"></textarea>
+                    <button type="button" class="quiet" id="clear">Clear résumé</button>
+                  </details>
+                  <p class="hint" id="count"></p>
+                </div>
+                <label
+                  >Portrait (optional)<input
+                    type="file"
+                    id="headshot"
+                    accept="image/jpeg,image/webp,image/png"
+                /></label>
+                <button id="create" class="primary" type="submit" disabled>Match with AI</button>
+                <p class="hint" id="provider"></p>
+                <p class="hint" id="privacy">
+                  The file stays in your browser. We process text and answers temporarily. Drafts are saved on
+                  this device. Publishing stores your approved details and images on the server.
+                </p>
+              </div>
+              <div id="interview" hidden>
+                <p id="step"></p>
+                <h2 id="prompt"></h2>
+                <textarea
+                  id="answer"
+                  aria-labelledby="prompt"
+                  rows="4"
+                  maxlength="600"
+                  placeholder="Your answer"
+                ></textarea>
+                <button type="submit" class="primary" id="next">Continue</button>
+                <button type="button" class="quiet" id="skip">Leave this out</button>
+              </div>
+              <div id="complete" hidden>
+                <h2>Your portfolio is ready</h2>
+                <p id="summary"></p>
+                <button type="button" id="compare" hidden>Show original clone</button>
+                <p>Click text or images in the preview to edit. Review your details before publishing.</p>
+                <button type="button" class="primary" id="reviewSite">Review and publish</button>
+              </div>
+              <button id="reset" type="button" class="quiet" hidden>Change design</button>
               <p id="cost"></p>
             </form>
           </div>
@@ -137,6 +180,14 @@
           <button id="phone" aria-pressed="false">Phone</button>
         </div>
         <div id="stage">
+          <div id="building" hidden>
+            <div>
+              <span class="spinner" aria-hidden="true"></span>
+              <h2 id="buildStatus">Preparing your design</h2>
+              <p>We’ll show the verified page here before matching your résumé.</p>
+            </div>
+          </div>
+          <img id="clonePreview" alt="Verified clone before personalization" hidden />
           <iframe
             title="Your portfolio"
             srcdoc="<!doctype html><html lang=en><head><meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'&quot;></head><body></body></html>"

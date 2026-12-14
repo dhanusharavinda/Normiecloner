@@ -1,4 +1,6 @@
-import { limits, preset, templates, cleanTheme, cleanProject } from './model.mjs'
+import { limits, preset, templates, cleanProject } from './model.mjs'
+import { animatePortrait } from './portrait.mjs'
+import { hasScene } from './layout.mjs'
 import { markup, stylesheet } from './render.mjs'
 import { animate } from './motion.mjs'
 import { readResume, imageData } from './files.mjs'
@@ -73,6 +75,7 @@ const previewFields = {
   '.contact a[href^="mailto:"]': 'email',
   '.contact a[target]': 'profile',
   '.intro img': 'portrait',
+  'canvas[data-portrait]': 'portrait',
 }
 
 function bindPreview(doc) {
@@ -94,8 +97,12 @@ function bindPreview(doc) {
   }
   doc.onclick = (event) => {
     const target = event.target.closest('[data-edit]')
-    if (event.target.closest('a')) event.preventDefault()
-    if (!target || busy) return
+    const anchor = event.target.closest('a')
+    if (anchor) {
+      event.preventDefault()
+      if (anchor.hash && !target) doc.getElementById(anchor.hash.slice(1))?.scrollIntoView()
+    }
+    if (!target || busy || !canEdit()) return
     const control = controls.get(target.dataset.edit)
     if (!control) return
     tab('content')
@@ -126,6 +133,7 @@ function error(err) {
   note(err.message, true)
 }
 function tab(id) {
+  if (id !== 'start' && step === 'complete' && !$('clonePreview').hidden) compare(false)
   for (const button of selectAll('[data-tab]')) {
     const match = button.dataset.tab === id
     button.setAttribute('aria-pressed', String(match))
@@ -158,7 +166,7 @@ function persist() {
   }
 }
 function snapshot() {
-  return { project: { fields: { ...project.fields }, theme: { ...project.theme } }, selected }
+  return { project: { ...project, fields: { ...project.fields }, theme: { ...project.theme } }, selected }
 }
 function record(field) {
   const now = Date.now()
@@ -197,16 +205,14 @@ function reveal(field) {
   target?.scrollIntoView({ block: 'nearest' })
 }
 function paint() {
-  $('undo').disabled = !undo.length
-  $('redo').disabled = !redo.length
-  const f = project.fields
+  price()
+  const view = sample || project
+  const f = view.fields
   $('questions').textContent = !f.name?.trim()
     ? 'What name should visitors see?'
     : !f.headline?.trim()
       ? 'What should someone remember about your work?'
       : 'Only filled fields will appear on your site.'
-  $('previewLabel').textContent =
-    f.name?.trim() && f.headline?.trim() ? 'Live preview' : 'Preview with prompts'
   cancelAnimationFrame(renderFrame)
   renderFrame = requestAnimationFrame(() => {
     const doc = frame.contentDocument
@@ -219,12 +225,12 @@ function paint() {
       doc.head.append(css)
     }
     const rules =
-      stylesheet(project.theme) +
+      stylesheet(view.theme, view) +
       ' [data-edit]{cursor:pointer}[data-edit]:hover{outline:1px dashed currentColor;outline-offset:4px}'
     if (css.textContent !== rules) css.textContent = rules
     const holder = doc.createElement('template')
-    holder.innerHTML = markup(project, !f.name?.trim() || !f.headline?.trim())
-    if (doc.querySelector('main.reveal') && project.theme.motion === 'reveal') {
+    holder.innerHTML = markup(view, !f.name?.trim() || !f.headline?.trim())
+    if (doc.querySelector('main.reveal') && view.theme.motion === 'reveal') {
       holder.content.querySelectorAll('section').forEach((section) => {
         section.style.animation = 'none'
       })
@@ -233,13 +239,14 @@ function paint() {
     const keep =
       canvas &&
       oldCanvas &&
-      canvas.dataset.mode === oldCanvas.dataset.mode &&
-      canvas.dataset.color === oldCanvas.dataset.color
+      ['mode', 'color', 'photo', 'name', 'ink', 'portrait'].every(
+        (key) => canvas.dataset[key] === oldCanvas.dataset[key],
+      )
     if (keep) canvas.replaceWith(oldCanvas)
     else stopMotion()
     doc.body.replaceChildren(holder.content)
     bindPreview(doc)
-    if (!keep) stopMotion = animate(doc)
+    if (!keep) stopMotion = hasScene(view) ? animatePortrait(doc) : animate(doc)
     doc.documentElement.scrollTop = scroll
     reveal(document.activeElement.dataset.field)
   })
@@ -370,14 +377,13 @@ function sync() {
     if (control.type !== 'file') control.value = project.fields[field] || ''
   for (const button of selectAll('[data-image]')) button.hidden = !project.fields[button.dataset.image]
   for (const control of selectAll('[data-theme]')) control.value = project.theme[control.dataset.theme]
-  for (const name of ['look', 'template']) {
-    $(name).value = selected
-    $(name).querySelector('option[value="custom"]').hidden = selected !== 'custom'
-  }
+  $('look').value = selected
+  $('look').querySelector('option[value="custom"]').hidden = selected !== 'custom'
   drawOrder()
 }
 for (const id of ['template', 'look']) {
   templates.forEach(([name, job], i) => $(id).add(new Option(name + ' · ' + job, i)))
+  if (id === 'template') continue
   const custom = new Option('Custom design', 'custom')
   custom.disabled = true
   $(id).add(custom)
@@ -385,7 +391,7 @@ for (const id of ['template', 'look']) {
     record()
     selected = $(id).value
     project.theme = preset(Number(selected))
-    $('reference').value = ''
+    delete project.layout
     sync()
     price()
     changed()
@@ -397,40 +403,118 @@ for (const control of selectAll('[data-theme]')) {
     record(field)
     project.theme[field] = typeof project.theme[field] === 'number' ? Number(control.value) : control.value
     selected = 'custom'
-    for (const id of ['template', 'look']) {
-      $(id).querySelector('option[value="custom"]').hidden = false
-      $(id).value = selected
-    }
+    $('look').querySelector('option[value="custom"]').hidden = false
+    $('look').value = selected
     changed()
   }
 }
 
+let step = 'source',
+  source,
+  interview,
+  questionIndex,
+  answers,
+  uploaded = false
+let portrait, sample
+function canEdit() {
+  return !!(project.generation || site) && !source && !sample
+}
 function price() {
-  const hasText = !!$('resume').value.trim()
-  const charge = !!$('reference').value.trim() || ($('useAI').checked && hasText)
-  $('clear').hidden = !hasText
+  const hasURL = !!$('reference').value.trim()
+  const file = $('savedClone').value
+  const template = $('template').value !== ''
+  const ready = !!user && user.remaining > 0 && !busy && !filePending
+  const text = $('resume').value.trim()
+  const lines = text.split('\n').filter((line) => line.trim()).length
+  const tooLong = text.length > 9000 || lines > 160
+  $('prepare').textContent = template ? 'Use template' : file ? 'Verify saved clone' : 'Clone and verify'
+  $('prepare').disabled = !ready || !(hasURL || file || template)
   $('cost').textContent =
-    (charge ? '1 credit' : 'Free') + ' · ' + (user?.remaining ?? 0) + ' of 10 credits left this month'
-  $('create').disabled = !user || !hasText || busy || filePending || (charge && !user.remaining)
-  $('publish').disabled = !user || busy || filePending
+    '1 credit per finished portfolio · ' + (user?.remaining ?? 0) + ' of 10 left this month'
+  $('create').disabled = !ready || !uploaded || !text || tooLong || !user.ai
+  $('excerpts').hidden = !uploaded
+  $('count').textContent = tooLong
+    ? 'Shorten the text to 9,000 characters and 160 lines or fewer.'
+    : text.length.toLocaleString() + ' characters · ' + lines + ' lines'
+  $('count').classList.toggle('error', tooLong)
+  const locked = !user || busy || filePending || !canEdit()
+  $('publish').disabled = locked
+  $('undo').disabled = locked || !undo.length
+  $('redo').disabled = locked || !redo.length
+  for (const button of selectAll('[data-tab]'))
+    button.disabled = button.dataset.tab === 'start' ? busy : locked
+  $('desktop').hidden = $('phone').hidden = !$('clonePreview').hidden || !$('building').hidden
+  $('previewLabel').textContent = !$('building').hidden
+    ? 'Checking design'
+    : !$('clonePreview').hidden
+      ? 'Verified clone'
+      : canEdit()
+        ? 'Live preview'
+        : 'Template preview'
+  if (step === 'interview') $('next').disabled = busy || !$('answer').value.trim()
+}
+function show(next) {
+  step = next
+  const stages = ['source', 'upload', 'interview', 'complete']
+  const steps = selectAll('.steps span')
+  stages.forEach((name, index) => {
+    $(name).hidden = next !== name
+    if (name === next) steps[index].setAttribute('aria-current', 'step')
+    else steps[index].removeAttribute('aria-current')
+  })
+  $('reset').hidden = step === 'source'
+  $('reset').textContent = step === 'complete' ? 'Start another design' : 'Change design'
+  $('verified').hidden = !source
+  note()
+  tab('start')
+  price()
 }
 function clearText() {
   $('file').value = ''
   $('fileName').textContent = 'Choose or drop a file'
   $('resume').value = ''
-  $('useAI').checked = false
+  $('extract').open = uploaded = false
   price()
 }
+function compare(visible) {
+  $('clonePreview').hidden = !visible
+  $('compare').textContent = visible ? 'Back to my portfolio' : 'Show original clone'
+  price()
+}
+$('compare').onclick = () => compare($('clonePreview').hidden)
+function reset() {
+  $('compare').hidden = true
+  $('clonePreview').hidden = true
+  $('clonePreview').removeAttribute('src')
+  $('headshot').value = $('answer').value = ''
+  source = interview = answers = portrait = sample = null
+  clearText()
+  show('source')
+  paint()
+}
+$('reset').onclick = reset
+$('reviewSite').onclick = () => $('publish').click()
 $('clear').onclick = clearText
-for (const id of ['reference', 'resume', 'useAI']) $(id).oninput = price
+$('resume').oninput = $('answer').oninput = price
+const choices = ['reference', 'savedClone', 'template']
+for (const choice of choices)
+  $(choice).oninput = () => {
+    for (const other of choices) if (other !== choice) $(other).value = ''
+    sample = $('template').value === '' ? null : { theme: preset(Number($('template').value)), fields: {} }
+    note()
+    paint()
+  }
 async function readFile(file) {
-  if (!file || filePending || busy) return
+  if (!file || filePending || busy || step !== 'upload') return
   filePending = true
   price()
   note('Reading document…')
   try {
     $('resume').value = await readResume(file)
     $('fileName').textContent = file.name
+    uploaded = true
+    price()
+    $('extract').open = $('count').classList.contains('error')
     note()
   } catch (err) {
     clearText()
@@ -453,44 +537,77 @@ uploadArea.ondrop = (e) => {
   readFile(e.dataTransfer.files[0])
 }
 
+function ask() {
+  const { questions } = interview
+  const item = questions[questionIndex]
+  $('step').textContent = 'Question ' + (questionIndex + 1) + ' of ' + questions.length
+  $('prompt').textContent = item.question
+  $('answer').value = answers[questionIndex] || ''
+  $('skip').hidden = ['name', 'headline'].includes(item.field)
+  $('next').textContent = questionIndex + 1 === questions.length ? 'Finish portfolio' : 'Continue'
+  show('interview')
+  requestAnimationFrame(() => $('answer').focus())
+}
 async function follow(job) {
   while (job.state === 'working') {
+    if (job.stage === 'prepare') {
+      $('building').hidden = false
+      $('buildStatus').textContent = job.status
+      price()
+    }
     note(job.status + '…')
     await new Promise((resolve) => setTimeout(resolve, 750))
     job = await api('job?id=' + job.id)
   }
+  if (job.state === 'ready') {
+    source = job
+    $('sourceName').textContent = job.host
+    $('sourceInfo').textContent = job.preview
+      ? 'Clone verified · ' + job.count + ' elements detected'
+      : 'Template ready'
+    if (job.preview) {
+      $('clonePreview').src = job.preview
+      $('clonePreview').hidden = false
+    } else {
+      sample = { theme: preset(job.template), fields: {} }
+      paint()
+    }
+    show('upload')
+    return
+  }
+  if (job.state === 'questions') {
+    if (!source || !uploaded)
+      throw Error('Please verify your design and upload your résumé again to continue.')
+    interview = job
+    answers = []
+    questionIndex = 0
+    ask()
+    return
+  }
   if (job.state !== 'done') throw Error(job.message)
   user.remaining = job.remaining
-  record()
-  if (job.design) {
-    project.theme = cleanTheme(job.design.theme)
-    selected = 'custom'
-    $('reference').value = ''
+  if (project.generation || site) record()
+  project = job.project
+  if (portrait) project.fields.portrait = portrait
+  selected = job.template === undefined ? 'custom' : String(job.template)
+  $('summary').textContent = 'AI matched ' + job.matches + ' design elements to your portfolio.'
+  const preview = source?.preview
+  reset()
+  if (preview) {
+    $('clonePreview').src = preview
+    $('compare').hidden = false
+    compare(false)
   }
-  if (job.hasResume) project.fields = { ...job.fields }
-  const f = project.fields
-  if (!f.headline && f.role && f.skills) {
-    const focus = f.skills
-      .split(/[,;|\n]/)
-      .slice(0, 2)
-      .join(', ')
-      .trim()
-    if (focus && focus.length + f.role.length < 220) f.headline = f.role + ' · ' + focus
-  }
-  clearText()
+  for (const choice of choices) $(choice).value = ''
   sync()
+  show('complete')
   changed()
-  tab('content')
-  const source = job.design ? 'Design adapted from ' + job.design.host + '. ' : ''
-  const method = job.mode === 'openai' ? 'OpenAI matched your résumé. ' : ''
-  note(source + method + (job.warning || 'Check your details before publishing.'))
+  frame.contentDocument?.documentElement.scrollTo(0, 0)
 }
 async function runImport(task) {
   busy = true
-  for (const field of selectAll('#import input,#import select,#import textarea,#import button'))
-    field.disabled = true
-  for (const button of selectAll('[data-tab]')) button.disabled = true
-  $('undo').disabled = $('redo').disabled = true
+  const fields = selectAll('#import input,#import select,#import textarea,#import button')
+  for (const field of fields) field.disabled = true
   price()
   try {
     await task()
@@ -498,33 +615,50 @@ async function runImport(task) {
     error(err)
   } finally {
     busy = false
-    for (const element of selectAll(
-      '#import input,#import select,#import textarea,#import button,[data-tab]',
-    ))
-      element.disabled = false
-    $('undo').disabled = !undo.length
-    $('redo').disabled = !redo.length
+    $('building').hidden = true
+    for (const field of fields) field.disabled = false
     price()
     if (saveTimer) persist()
   }
 }
-$('import').onsubmit = async (event) => {
-  event.preventDefault()
-  if (busy || filePending || !user) return
+async function prepare() {
   let url = $('reference').value.trim()
-  const text = $('resume').value.trim()
-  if (!text) return note('Upload a résumé or paste your portfolio details to create a draft.', true)
-  if (
-    text &&
-    Object.values(project.fields).some(Boolean) &&
-    !confirm('Replace the current content and images with a new résumé? You can undo this edit.')
-  )
-    return
+  const file = $('savedClone').value
   if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url
   if (url && (!URL.canParse(url) || !new URL(url).hostname.includes('.')))
     return note('Enter a public website URL.', true)
-  const body = { url, text, useAI: $('useAI').checked, requestId: crypto.randomUUID() }
-  await runImport(async () => follow(await api('import', body)))
+  if (!url && !file && $('template').value === '') return
+  const body = url ? { url } : file ? { file } : { template: Number($('template').value) }
+  await runImport(async () => follow(await api('prepare', { ...body, requestId: crypto.randomUUID() })))
+}
+async function match() {
+  await runImport(async () => {
+    const file = $('headshot').files[0]
+    if (!interview) portrait = file ? await imageData(file) : null
+    await follow(
+      await api('import', {
+        sourceId: source.id,
+        requestId: crypto.randomUUID(),
+        text: $('resume').value.trim(),
+        round: interview?.round,
+        answers: interview ? answers : undefined,
+      }),
+    )
+  })
+}
+function answer(value) {
+  answers[questionIndex] = value
+  if (questionIndex + 1 === interview.questions.length) return match()
+  questionIndex++
+  ask()
+}
+$('skip').onclick = () => answer('')
+$('import').onsubmit = async (event) => {
+  event.preventDefault()
+  if (busy || filePending || !user || !user.remaining) return
+  if (step === 'source') return prepare()
+  if (step === 'upload' && !$('create').disabled) return match()
+  if (step === 'interview' && !$('next').disabled) return answer($('answer').value.trim())
 }
 
 function updateLink() {
@@ -546,6 +680,7 @@ function address() {
 }
 $('slug').oninput = address
 $('publish').onclick = () => {
+  if (step === 'complete') compare(false)
   const f = project.fields
   if (!f.name?.trim() || !f.headline?.trim()) {
     tab('content')
@@ -655,7 +790,12 @@ async function init() {
   user = me
   $('brand').href = user.hosted ? '/studio' : '/start'
   $('logout').hidden = !user.hosted
-  $('aiRow').hidden = !user.ai
+  $('provider').textContent =
+    user.ai === 'ollama'
+      ? 'AI runs on the Normie server with Ollama.'
+      : user.ai
+        ? 'We send résumé excerpts, design labels and your answers to OpenAI. Abuse monitoring logs may retain data for up to 30 days.'
+        : 'AI is not configured on this server. Matching is unavailable.'
   key = 'normie-studio-v1-' + user.owner
   site = me.site
   const incoming = sessionStorage.getItem('normieReference')
@@ -670,11 +810,10 @@ async function init() {
   if (draft?.project && draft.version === (site?.version ?? null)) {
     try {
       const data = draft.project
-      project = {
-        fields: cleanProject({ fields: { ...data.fields, email: '', link1: '', link2: '', profile: '' } })
-          .fields,
-        theme: cleanTheme(data.theme),
-      }
+      project = cleanProject({
+        ...data,
+        fields: { ...data.fields, email: '', link1: '', link2: '', profile: '' },
+      })
       for (const field of ['email', 'profile', 'link1', 'link2'])
         if (typeof data.fields[field] === 'string') project.fields[field] = data.fields[field]
       selected = draft.selected
@@ -687,9 +826,40 @@ async function init() {
   }
   updateLink()
   sync()
+  show('source')
   paint()
+  let file
+  if (!user.hosted) {
+    const records = await fetch('/local/history')
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => [])
+    for (const record of records) {
+      if (record.mode !== 'interactive') continue
+      $('savedClone').add(
+        new Option(
+          record.host + ' · ' + new Date(record.created || record.started).toLocaleDateString(),
+          record.file,
+        ),
+      )
+    }
+    $('library').hidden = $('savedClone').options.length < 2
+    file = new URLSearchParams(location.search).get('clone')
+    if (file) {
+      $('savedClone').value = file
+      $('reference').value = ''
+      history.replaceState(null, '', '/studio')
+    }
+  }
   price()
   if (me.job) await runImport(() => follow({ id: me.job, state: 'working', status: 'Resuming import' }))
-  else if (!incoming && (site || draft)) tab('content')
+  else if (file && !$('prepare').disabled) await prepare()
+  else if (file)
+    note(
+      user.remaining
+        ? 'That build is unavailable. Select another saved clone.'
+        : 'No credits left this month.',
+      true,
+    )
+  else if (!incoming && canEdit()) tab('content')
 }
 init().catch(error)

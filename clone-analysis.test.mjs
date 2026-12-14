@@ -1,0 +1,124 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { zipSync, strToU8 } from 'fflate'
+import { analyzeClone } from './clone-analysis.mjs'
+import { cleanTheme } from './portfolio/model.mjs'
+
+async function fixture(t, html, summary = { build: 'passed' }) {
+  await mkdir(join(import.meta.dirname, 'work'), { recursive: true })
+  const dir = await mkdtemp(join(import.meta.dirname, 'work', 'analysis-'))
+  const file = join(dir, 'fixture.zip')
+  await writeFile(
+    file,
+    zipSync({
+      'public/__capture/page-1.html': strToU8('<!doctype html>' + html),
+      'public/local.js': strToU8('document.querySelector("h1").textContent = "Rendered title"'),
+      'TOUR.md': strToU8(
+        '- https://portfolio.example/profile?private=token → / · React snapshot at /snapshot',
+      ),
+      'quality.json': strToU8(JSON.stringify({ summary })),
+      'next.config.mjs': strToU8('throw Error("Server code must never execute")'),
+    }),
+  )
+  t.after(async () => {
+    await unlink(file)
+    await rmdir(dir)
+  })
+  return file
+}
+
+test('measures a rendered offline clone and blocks requests to other listeners', async (t) => {
+  let requests = 0
+  const other = createServer((req, res) => {
+    requests++
+    res.end()
+  })
+  other.listen(0, '127.0.0.1')
+  await once(other, 'listening')
+  t.after(() => other.close())
+  const file = await fixture(
+    t,
+    '<style>body{margin:0;background:#131415;color:#fff}h1{font:500 6vw Georgia,serif}</style>' +
+      '<header><a href="/private">Work</a></header><main><h1>Original</h1>' +
+      '<p>One <span>combined</span> label</p>' +
+      '<div style="width:1px;height:1px;overflow:hidden"><a href="/">Clipped detail</a></div>' +
+      '<form><input value="private"><button>Submit</button></form>' +
+      '<img alt="Portrait" width="70" height="70" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">' +
+      '<img src="http://127.0.0.1:' +
+      other.address().port +
+      '/unexpected">' +
+      '<script src="/local.js"></script><canvas width="50" height="70"></canvas>' +
+      '<script>document.querySelector("canvas").getContext("webgl")</script>' +
+      '<section id="projects" style="margin-top:980px"><h2>Portfolio</h2>' +
+      '<p>Project description</p>'.repeat(110) +
+      '</section></main>',
+  )
+  const { host, theme, elements, preview } = await analyzeClone(file)
+  assert.equal(requests, 0)
+  assert.equal(host, 'portfolio.example')
+  assert.equal(elements.length, 100)
+  assert.equal(new Set(elements.map((el) => el.id)).size, 100)
+  assert.deepEqual(theme, cleanTheme(theme))
+  assert.equal(theme.background, '#131415')
+  assert.equal(theme.motion, 'webgl')
+  assert.equal(theme.font, 'serif')
+  assert.equal(elements[0].kind, 'link')
+  assert.equal(elements[0].section, 'header')
+  assert.equal(elements[1].text, 'Rendered title')
+  assert.equal(elements[1].size, 86)
+  assert.equal(elements[2].text, 'One combined label')
+  assert.ok(elements.some((el) => el.kind === 'image' && el.text === 'Portrait'))
+  assert.ok(elements.some((el) => el.kind === 'canvas' && el.w === 50 && el.h === 70))
+  assert.ok(elements.some((el) => el.section === 'projects' && el.y > 900))
+  assert.doesNotMatch(JSON.stringify(elements), /Clipped|private|Original|Submit/)
+  assert.ok(Buffer.isBuffer(preview) && preview.length > 1000 && preview.length <= 300000)
+  assert.equal(preview.readUInt16BE(0), 0xffd8)
+  const start = preview.indexOf(Buffer.from([0xff, 0xc0]))
+  assert.ok(start > 0)
+  assert.equal(preview.readUInt16BE(start + 7), 960)
+  assert.equal(preview.readUInt16BE(start + 5), 600)
+})
+
+test('refuses unsuccessful or incomplete saved captures', async (t) => {
+  for (const summary of [
+    { build: 'failed' },
+    { build: 'passed', errors: ['Page 1 playback appeared blank in every sampled view.'] },
+    { build: 'passed', warnings: ['Loading screen still visible on page 1 at 1440 px'] },
+  ]) {
+    const file = await fixture(t, '<h1>Ready</h1>', summary)
+    await assert.rejects(analyzeClone(file), /did not render/)
+  }
+})
+
+test('rejects a live scene failure even with a passing saved report', async (t) => {
+  const file = await fixture(t, '<header>Portfolio</header><main><p>The scene could not load.</p></main>')
+  await assert.rejects(analyzeClone(file), /did not render/)
+})
+
+test('records the size of a rendered web component canvas without accessing its private DOM', async (t) => {
+  const file = await fixture(
+    t,
+    '<article></article><script>' +
+      'const root=document.querySelector("article").attachShadow({mode:"closed"});' +
+      'const c=document.createElement("canvas"); c.width=640; c.height=240; root.append(c);' +
+      'const ctx=c.getContext("2d"); ctx.fillRect(0,0,320,240);' +
+      'root.append("Private content");</script>',
+  )
+  const { elements } = await analyzeClone(file)
+  assert.equal(elements.length, 1)
+  assert.equal(elements[0].kind, 'canvas')
+  assert.equal(elements[0].w, 640)
+  assert.equal(elements[0].h, 240)
+  assert.equal(elements[0].text, '')
+})
+
+test('rejects blank mounted canvases and loading-only screens', async (t) => {
+  for (const html of ['<canvas></canvas>', '<p>Loading...</p>']) {
+    const file = await fixture(t, html)
+    await assert.rejects(analyzeClone(file), /did not render/)
+  }
+})

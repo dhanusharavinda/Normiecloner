@@ -6,7 +6,10 @@ import {setTimeout as delay} from 'node:timers/promises'
 import net from 'node:net'
 const home=path.resolve(import.meta.dirname,'work/quality-runtime')
 const next=path.join(home,'node_modules/next/dist/bin/next')
-const env={...process.env,NEXT_TELEMETRY_DISABLED:'1',NODE_ENV:'production',TMP:home,TEMP:home,npm_config_cache:process.env.npm_config_cache||path.resolve('work/npm-cache')}
+// The verifier needs Node and OS paths, never the Studio's AI credentials.
+const paths=Object.fromEntries(Object.entries(process.env).filter(([key])=>
+ /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|LANG|LC_ALL)$/i.test(key)))
+const env={...paths,NEXT_TELEMETRY_DISABLED:'1',NODE_ENV:'production',TMP:home,TEMP:home,TMPDIR:home,npm_config_cache:path.resolve('work/npm-cache')}
 export function lock(files){
  const pkg=JSON.parse(Buffer.from(files['package.json']).toString())
  const deps=JSON.parse(fs.readFileSync(path.join(home,'package.json')))

@@ -1,3 +1,4 @@
+import { cleanLayout } from './layout.mjs'
 export const limits = {
   name: 120,
   role: 120,
@@ -114,5 +115,10 @@ export function cleanProject(project) {
       throw Error('Choose a smaller image and try again.')
     fields[key] = image
   }
-  return { fields, theme: cleanTheme(project.theme) }
+  const result = { fields, theme: cleanTheme(project.theme) }
+  const layout = cleanLayout(project.layout)
+  if (layout.length) result.layout = layout
+  if (typeof project.generation === 'string' && /^[a-f0-9-]{36}$/.test(project.generation))
+    result.generation = project.generation
+  return result
 }

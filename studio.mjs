@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { minify } from 'terser'
 import { createAuth } from './studio-auth.mjs'
-import { mapResume } from './resume.mjs'
-import { readReference } from './reference.mjs'
-import { captureQueue, createQueue } from './queue.mjs'
+import { cloneReader } from './portfolio-source.mjs'
+import { createFlow } from './portfolio-flow.mjs'
+import { animatePortrait } from './portfolio/portrait.mjs'
+import { hasScene } from './portfolio/layout.mjs'
 import { cleanProject } from './portfolio/model.mjs'
 import { renderPage } from './portfolio/render.mjs'
 import { animate } from './portfolio/motion.mjs'
@@ -36,6 +37,8 @@ const files = {
   '/studio/model.mjs': 'portfolio/model.mjs',
   '/studio/render.mjs': 'portfolio/render.mjs',
   '/studio/motion.mjs': 'portfolio/motion.mjs',
+  '/studio/portrait.mjs': 'portfolio/portrait.mjs',
+  '/studio/layout.mjs': 'portfolio/layout.mjs',
   '/studio/pdf.min.mjs': 'node_modules/pdfjs-dist/build/pdf.min.mjs',
   '/studio/pdf.worker.min.mjs': 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
   '/studio/zip.mjs': 'node_modules/fflate/esm/browser.js',
@@ -101,30 +104,7 @@ function assets() {
   }
 }
 
-// Only cache public design measurements. No résumé, user identity or URL enters the cache.
-function designReader(read) {
-  const cache = new Map()
-  const pending = new Map()
-  return (address, position) => {
-    const key = hash(address)
-    const previous = cache.get(key)
-    if (previous?.until > Date.now()) return Promise.resolve(previous.data)
-    if (!pending.has(key)) {
-      const task = captureQueue(() => read(address), position)
-        .then((data) => {
-          cache.delete(key)
-          cache.set(key, { data, until: Date.now() + 600000 })
-          if (cache.size > 128) cache.delete(cache.keys().next().value)
-          return data
-        })
-        .finally(() => pending.delete(key))
-      pending.set(key, task)
-    }
-    return pending.get(key)
-  }
-}
-
-export function createStudio({ origin, domain = '', directory, read = readReference, mapper = mapResume }) {
+export function createStudio({ origin, domain = '', directory, read, mapper, resolveArchive }) {
   const base = new URL(origin)
   const hosted = base.protocol === 'https:'
   if (directory !== ':memory:') mkdirSync(directory, { recursive: true })
@@ -152,61 +132,19 @@ export function createStudio({ origin, domain = '', directory, read = readRefere
   const left = (owner, period = month()) => creditLimit - (used.get(owner, period)?.used || 0)
   const publicLink = (slug) => (domain ? 'https://' + slug + '.' + domain : origin + '/p/' + slug)
   const serveAsset = assets()
-  const readDesign = designReader(read)
-  const aiQueue = createQueue(3)
-  const jobs = new Map()
-  const script = '(' + animate.toString().replaceAll('\r\n', '\n') + ')(document)'
-  const digest = hash(script)
-  const expiry = setInterval(() => {
-    for (const [owner, job] of jobs) if (job.expires < Date.now()) jobs.delete(owner)
-  }, 60000)
-  expiry.unref()
-
-  function start(owner, body) {
-    const text = typeof body.text === 'string' ? body.text.trim() : ''
-    const useAI = Boolean(text && body.useAI === true && process.env.OPENAI_API_KEY?.trim())
-    const url = typeof body.url === 'string' ? body.url.trim() : ''
-    if (!text) fail(400, 'Upload a résumé or paste your portfolio details to create a draft.')
-    if (url.length > 4096 || text.length > 32000) fail(400, 'Use a shorter résumé or URL.')
-    if (typeof body.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(body.requestId))
-      fail(400, 'Invalid request ID.')
-    const last = jobs.get(owner)
-    if (last && last.id === body.requestId) return last
-    if (credited.get(owner, body.requestId)) fail(409, 'This import has already completed.')
-    if (last?.state === 'working') fail(409, 'Your previous import is still running.')
-    if (jobs.size >= 512 && !last) fail(429, 'Too many imports. Try again shortly.')
-    const period = month()
-    if ((url || useAI) && !left(owner, period))
-      fail(429, 'All 10 credits used. You can still edit, use local matching and publish.')
-    const job = { id: body.requestId, state: 'working', status: 'Matching résumé' }
-    jobs.set(owner, job)
-    async function run() {
-      let design
-      if (url) {
-        job.status = 'Reading design'
-        design = await readDesign(url, (position) => {
-          job.status = 'Queued for design import · ' + position
-        })
-      }
-      job.status = 'Matching résumé'
-      const result = useAI ? await aiQueue(() => mapper(text, { useAI: true })) : await mapper(text)
-      if (url || result.mode === 'openai') spend.run(owner, body.requestId, period)
-      if (text) job.hasResume = true
-      Object.assign(job, { state: 'done', design, ...result, remaining: left(owner) })
-    }
-    run()
-      .catch((error) => {
-        job.state = 'failed'
-        job.message = error.message.startsWith('Queue full')
-          ? error.message
-          : 'Could not import that design. Check the URL or clear it to use a template. No credit used.'
-      })
-      .finally(() => {
-        job.expires = Date.now() + 180000
-      })
-    return job
-  }
-
+  const flow = createFlow({
+    read: read || cloneReader({ hosted, directory, resolveArchive }),
+    hosted,
+    mapper,
+    left,
+    spend,
+    credited,
+    month,
+  })
+  const scriptFor = (fn) => '(' + fn.toString().replaceAll('\r\n', '\n') + ')(document)'
+  const motionScript = scriptFor(animate)
+  const portraitScript = scriptFor(animatePortrait)
+  const digest = hash(motionScript)
   function serveSite(slug, req, res) {
     if (!validSlug.test(slug)) return res.writeHead(404).end()
     const gzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '')
@@ -273,9 +211,9 @@ export function createStudio({ origin, domain = '', directory, read = readRefere
           username: user.username,
           owner,
           remaining: left(owner),
-          ai: !!process.env.OPENAI_API_KEY?.trim(),
+          ai: flow.ai,
           domain,
-          job: jobs.get(owner)?.state === 'working' ? jobs.get(owner).id : null,
+          job: flow.jobs.get(owner)?.state === 'working' ? flow.jobs.get(owner).id : null,
           site: site
             ? {
                 url: publicLink(site.slug),
@@ -287,12 +225,13 @@ export function createStudio({ origin, domain = '', directory, read = readRefere
         })
       }
       if (get && action === 'job') {
-        const job = jobs.get(owner)
+        const job = flow.jobs.get(owner)
         if (!job || job.id !== url.searchParams.get('id')) fail(404, 'Import expired. Try again.')
         return json(job)
       }
       if (get) return res.writeHead(404).end()
-      if (action === 'import') return json(start(owner, await readBody(req, 135000)))
+      if (action === 'prepare') return json(flow.prepare(owner, await readBody(req, 18000)))
+      if (action === 'import') return json(flow.generate(owner, await readBody(req, 135000)))
       if (!['publish', 'unpublish'].includes(action)) return res.writeHead(404).end()
       const body = await readBody(req, 1500000)
       const previous = published.get(owner)
@@ -317,9 +256,12 @@ export function createStudio({ origin, domain = '', directory, read = readRefere
       }
       if (!project.fields.name || !project.fields.headline)
         fail(400, 'Add your name and headline before publishing.')
+      if (!previous && (!project.generation || !credited.get(owner, project.generation)))
+        fail(409, 'Generate a portfolio with your résumé before publishing.')
       const animated = !project.fields.portrait && ['webgl', 'ambient'].includes(project.theme.motion)
-      const html = Buffer.from(renderPage(project, animated ? script : ''))
-      const version = randomUUID() + '.' + digest
+      const script = hasScene(project) ? portraitScript : animated ? motionScript : ''
+      const html = Buffer.from(renderPage(project, script))
+      const version = randomUUID() + '.' + hash(script)
       save.run(owner, slug, version, JSON.stringify(project), html, gzipSync(html, { level: 3 }))
       return json({ url: publicLink(slug), slug, version })
     } catch (error) {
@@ -332,7 +274,7 @@ export function createStudio({ origin, domain = '', directory, read = readRefere
     }
   }
   handle.close = () => {
-    clearInterval(expiry)
+    flow.close()
     db.close()
   }
   return handle

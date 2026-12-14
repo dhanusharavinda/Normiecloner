@@ -16,9 +16,11 @@ export async function verify(ctx,run=preview){
  }
  let result,build='failed'
  for(let attempt=1;attempt<=2;attempt++){
+  ctx.signal?.throwIfAborted()
   j.status=attempt===1?'Verifying production build':'Retrying production build'
   try{
    const report=await run(files,async base=>{
+    ctx.signal?.throwIfAborted()
     const report=await measure(ctx,base)
     if(!ctx.interactive)try{await saveRenderedPages(base,pages,ctx.put)}
     catch{report.warnings.push('React preview unavailable. Open the downloaded project locally.')}

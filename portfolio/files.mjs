@@ -61,14 +61,14 @@ export async function readResume(file) {
           ? await pdf(bytes)
           : await docx(bytes)
   } catch {
-    throw Error('Could not read that document. Try a text-based PDF or paste your résumé.')
+    throw Error('Could not read that document. Try a text-based PDF or TXT file.')
   }
   text = text
     .trim()
     .replace(/\r\n?/g, '\n')
     .replace(/\n\s*\n/g, '\n')
-  if (!text) throw Error('No text found. For scanned résumés, paste the text instead.')
-  if (text.length > 32000) throw Error('Paste a shorter excerpt, up to 32,000 characters.')
+  if (!text) throw Error('No text found. Try a text-based PDF or TXT file.')
+  if (text.length > 32000) throw Error('Upload a shorter résumé, up to 32,000 characters.')
   return text
 }
 

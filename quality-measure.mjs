@@ -13,7 +13,7 @@ function runtimeIssue(message){
  if(/WebAssembly\.(?:instantiate|compile)|WebAssembly (?:compile|link|runtime) error/i.test(text))return 'A WebAssembly module failed.'
 }
 
-export async function measure({j,files,browser,pages,records,put,interactive},base){
+export async function measure({j,files,browser,pages,records,put,interactive,hosted},base){
  const errors=new Set(),missing=new Set(),external=new Set(),warnings=new Set(),frames=[],motion=[],checked=[]
  const diagnostics=pages.map(()=>({issues:new Set(),samples:0,blank:0,impaired:false}))
  const localHost=new URL(base).hostname
@@ -54,9 +54,17 @@ export async function measure({j,files,browser,pages,records,put,interactive},ba
   try{
    await c.addInitScript(tagCanvas)
    await c.routeWebSocket('**/*',w=>w.close())
-   await c.route('**/*',r=>{
+   await c.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url())
-    if(u.origin===base&&req.method()==='GET')return r.continue()
+    if(u.origin===base&&req.method()==='GET'){
+     if(!hosted)return r.continue()
+     let response
+     try{
+      response=await r.fetch({maxRedirects:0,timeout:10000})
+      return await r.fulfill({response})
+     }catch{return r.abort().catch(()=>{})}
+     finally{await response?.dispose().catch(()=>{})}
+    }
     rememberHost(u.hostname)
     if(req.resourceType()==='script')diagnostics[i].issues.add('An external script was blocked during offline playback.')
     return r.abort()

@@ -1,4 +1,5 @@
 import { link } from './model.mjs'
+import { hasScene, layoutCSS, measuredIntro, visualOrder } from './layout.mjs'
 
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 export function escape(text) {
@@ -10,8 +11,9 @@ const type = {
   serif: 'Georgia, serif',
   mono: 'Consolas, monospace',
 }
-export function stylesheet(theme) {
-  return `
+export function stylesheet(theme, project) {
+  return (
+    `
   *{box-sizing:border-box}
   :root{--accent:${theme.accent};--radius:${theme.radius}px;--title:${type[theme.font]};--weight:${theme.weight}}
   body{margin:0;color:${theme.ink};background:${theme.background};font:17px/1.52 Arial,sans-serif;overflow-wrap:anywhere}
@@ -68,10 +70,61 @@ export function stylesheet(theme) {
     @keyframes shimmer{from{opacity:.55}to{opacity:1}}
     .reveal section:nth-child(n+3){animation-delay:.15s}
     @keyframes appear{from{opacity:0;transform:translateY(15px)}}
-  }`
+  }` +
+    (project?.layout?.length ? layoutCSS(project) : '') +
+    (project && hasScene(project) ? sceneCSS : '')
+  )
 }
 
-export function markup({ fields: f, theme: t }, preview = false) {
+const sceneCSS = `
+  .scene{max-width:none;padding:0 2.2vw;position:relative;isolation:isolate}
+  .scene::before{content:"";position:absolute;inset:0 0 auto;height:100svh;z-index:-1;
+    background:radial-gradient(circle,color-mix(in srgb,currentColor 14%,transparent) 1px,transparent 1px) 0 0/24px 24px;
+    mask-image:radial-gradient(ellipse at center,black,transparent 93%)}
+  .scene header,.scene nav{display:flex;align-items:center;gap:16px;flex-wrap:wrap;font:600 13px/1.3 Consolas,monospace}
+  .scene header{min-height:72px;padding:20px 0}
+  .scene header a{text-decoration:none}
+  .scene header a:hover,.scene .timeline a:hover{text-decoration:underline}
+  .scene .intro{padding:0;position:relative;min-height:max(580px,calc(100svh - 150px));display:flex;align-items:flex-start}
+  .scene .lead{position:relative;z-index:2;margin:7.5vh 0 32px;width:25vw;max-width:440px}
+  .scene .lead h1{font-size:clamp(23px,2.1vw,38px);font-weight:550;letter-spacing:-.034em;line-height:1.15}
+  .scene .lead p{font-size:clamp(15px,1.1vw,20px);line-height:1.45;margin-top:16px;text-wrap:pretty}
+  .scene .lead a{display:inline-block;margin-top:22px;border-radius:30px;text-decoration:none;padding:11px 20px;
+    font:600 14px/1.3 Arial,sans-serif;background:var(--ink);color:var(--paper)}
+  .scene .room{position:absolute;inset:0 0 0 11%;pointer-events:none;overflow:hidden}
+  .scene .room::before{content:"";position:absolute;inset:-1px;
+    background:linear-gradient(90deg,currentColor .7px,transparent .7px) 50% 50%/9% 100%,
+      linear-gradient(0deg,currentColor .7px,transparent .7px) 50% 50%/100% 14%;
+    opacity:.18;mask-image:radial-gradient(ellipse,black,transparent 75%)}
+  .scene .room canvas{width:100%;height:100%;position:absolute;inset:0;pointer-events:auto}
+  .scene .timeline{border-top:1px solid color-mix(in srgb,currentColor 30%,transparent);
+    display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;padding:15px 0 27px}
+  .scene .timeline a{text-decoration:none;font:600 13px/1.45 Consolas,monospace}
+  .scene .timeline a::before{content:"";display:block;width:8px;height:8px;border-radius:50%;
+    background:var(--ink);margin:-20px 0 10px}
+  .scene .detail,.scene .projects,.scene .contact{padding:6vw 3vw;min-height:38vh}
+  @media(max-width:820px){
+    .scene{padding:0 5vw}
+    .scene .intro{display:flex;flex-direction:column;min-height:0}
+    .scene .lead{margin:24px 0 12px;width:100%;max-width:100%}
+    .scene .room{position:relative;inset:auto;width:100%;height:min(78vw,470px)}
+    .scene .timeline a::before{display:none}
+    .scene .timeline{gap:12px}
+    .scene header{min-height:0;padding:16px 0}
+  }`
+
+export function markup(project, preview = false) {
+  const { fields: f, theme: t, layout = [] } = project
+  const scene = hasScene(project)
+  const mapped = layout.length && !scene
+  const arranged = (parts) => {
+    const keys = Object.keys(parts).filter((k) => parts[k])
+    return (mapped ? visualOrder(layout, keys) : keys).map((k) => parts[k]).join('')
+  }
+  const source = (field) => {
+    const element = layout.find((el) => el.field === field)
+    return element ? ' data-source="' + escape(element.id) + '"' : ''
+  }
   const value = (key) => escape(f[key]?.trim())
   const name = value('name') || (preview ? 'Your name' : '')
   const role = value('role') || (preview ? 'Your target role' : '')
@@ -80,48 +133,89 @@ export function markup({ fields: f, theme: t }, preview = false) {
     value('bio') ||
     (preview ? 'Introduce yourself in a sentence or two. Include the kind of work you want to do next.' : '')
   const picture = (key, alt, style = '') =>
-    f[key] ? `<img class="${style}" alt="${alt}" src="${escape(f[key])}">` : ''
+    f[key] ? `<img${source(key)} class="${style}" alt="${alt}" src="${escape(f[key])}">` : ''
   const portrait = picture('portrait', name, t.motion === 'webgl' ? '' : 'heroArt')
   const art =
-    (portrait && t.motion === 'webgl' ? '<figure class="heroArt hologram">' + portrait + '</figure>' : portrait) ||
+    (portrait && t.motion === 'webgl'
+      ? '<figure class="heroArt hologram">' + portrait + '</figure>'
+      : portrait) ||
     (['webgl', 'ambient'].includes(t.motion)
-      ? `<canvas class="heroArt" aria-hidden="true" width="640" height="640" data-mode="${t.motion}" data-color="${t.accent}"></canvas>`
+      ? `<canvas${source('portrait')} class="heroArt" aria-hidden="true" width="640" height="640" data-mode="${t.motion}" data-color="${t.accent}"></canvas>`
       : '')
   const contact = value('email')
-    ? `<a href="mailto:${encodeURIComponent(f.email.trim())}">${value('email')}</a>`
+    ? `<a${source('email')} href="mailto:${encodeURIComponent(f.email.trim())}">${value('email')}</a>`
     : ''
   const anchor = (key, label) =>
     link(f[key])
-      ? `<a target="_blank" rel="noopener noreferrer" href="${escape(link(f[key]))}">${label} ↗</a>`
+      ? `<a${source(key)} target="_blank" rel="noopener noreferrer" href="${escape(link(f[key]))}">${label} ↗</a>`
       : ''
-  const projects = [1, 2]
+  const card = (n) =>
+    ['photo', 'title', 'body']
+      .map((prefix) => prefix + n)
+      .find((key) => layout.some((el) => el.field === key)) || 'title' + n
+  const projects = (mapped ? visualOrder(layout, [card(1), card(2)]).map((key) => key.at(-1)) : [1, 2])
     .map((n) => {
       const title = value('title' + n)
       const description = value('body' + n)
       const image = picture('photo' + n, value('alt' + n))
       const url = anchor('link' + n, 'View project')
       if (!title && !description && !image && !url) return ''
-      return `<article data-number="${n}">${image}<h3>${title}</h3><p>${description}</p>${url}</article>`
+      const content = arranged({
+        ['photo' + n]: image,
+        ['title' + n]: `<h3${source('title' + n)}>${title}</h3>`,
+        ['body' + n]: `<p${source('body' + n)}>${description}</p>`,
+        ['link' + n]: url,
+      })
+      return `<article data-number="${n}">${content}</article>`
     })
     .join('')
   const detail = (key, title) =>
-    value(key) && `<section class="detail ${key}"><h2>${title}</h2><p>${value(key)}</p></section>`
-  const summary = bio ? `<p>${bio}</p>` : ''
+    value(key) &&
+    `<section class="detail ${key}"><h2>${title}</h2><p${source(key)}>${value(key)}</p></section>`
+  const summary = bio ? `<p${source('bio')}>${bio}</p>` : ''
+  const label = role && role !== headline ? `<span class="role"${source('role')}>${role}</span>` : ''
+  const title = `<h1${source('headline')}>${headline}</h1>`
+  const lead = label + title
   const blocks = {
-    intro: `<section class="intro"><div><span class="role">${role}</span><h1>${headline}</h1>${t.layout === 'grid' ? '' : summary}</div>${t.layout === 'grid' ? summary : ''}${art}</section>`,
+    intro: `<section class="intro"><div>${lead}${t.layout === 'grid' ? '' : summary}</div>${t.layout === 'grid' ? summary : ''}${art}</section>`,
     projects:
       projects &&
-      `<section class="projects"><h2>${value('section') || 'Selected work'}</h2><div class="work">${projects}</div></section>`,
+      `<section class="projects"><h2${source('section')}>${value('section') || 'Selected work'}</h2><div class="work">${projects}</div></section>`,
     skills: detail('skills', 'Skills'),
     education: detail('education', 'Education'),
     experience: detail('experience', 'Experience'),
     contact:
       (contact || link(f.profile)) &&
-      `<section class="contact"><h2>Get in touch</h2>${contact}${anchor('profile', 'Profile')}</section>`,
+      `<section class="contact"><h2>Get in touch</h2>${arranged({ email: contact, profile: anchor('profile', 'Profile') })}</section>`,
   }
-  return `<main class="${t.layout} ${t.align} ${t.motion}"><header><strong>${name}</strong>${contact ? ' <a href="#contact">Contact</a>' : ''}</header>${t.order.map((key) => blocks[key]?.replace('<section ', '<section id="' + key + '" ') || '').join('')}<footer>${name}${anchor('profile', 'Profile')}</footer></main>`
+  const header = `<strong${source('name')}>${name}</strong>`
+  const contactLink = contact ? '<a href="#contact">Contact</a>' : ''
+  const sections = () =>
+    t.order.map((key) => blocks[key]?.replace('<section ', '<section id="' + key + '" ') || '').join('')
+  if (scene) {
+    const links = t.order.filter((key) => key !== 'intro' && blocks[key])
+    const labels = {
+      projects: 'Projects',
+      skills: 'Skills',
+      experience: 'Experience',
+      education: 'Education',
+      contact: 'Contact',
+    }
+    const timeline = links.map((key) => `<a href="#${key}">${labels[key]}</a>`).join('')
+    const target = links.find((key) => key !== 'contact') || links[0]
+    const jump = target
+      ? `<a href="#${target}">${target === 'contact' ? 'Get in touch' : 'View ' + labels[target].toLowerCase()} ↓</a>`
+      : ''
+    blocks.intro = `<section class="intro"><div class="lead">${lead}${summary}${jump}</div><div class="room"><canvas${source('portrait')} data-portrait data-name="${name}" data-color="${t.accent}" data-ink="${t.ink}" data-photo="${value('portrait')}" aria-label="Animated portrait of ${name}"></canvas></div></section><nav class="timeline" aria-label="Portfolio sections"><a href="#intro">Intro</a>${timeline}</nav>`
+    return `<main class="scene" style="--ink:${t.ink};--paper:${t.background}"><header>${header}<nav>${anchor('profile', 'Profile')}${contactLink}</nav></header>${sections()}<footer>${name}<a href="#intro">Back to top ↑</a></footer></main>`
+  }
+  if (measuredIntro(project)) {
+    const content = arranged({ role: label, headline: title, bio: summary, portrait: art })
+    blocks.intro = `<section class="intro measured">${content}</section>`
+  }
+  return `<main class="${layout.length ? 'mapped ' : ''}${t.layout} ${t.align} ${t.motion}"><header>${header}${contactLink}</header>${sections()}<footer>${name}${mapped ? '' : anchor('profile', 'Profile')}</footer></main>`
 }
 
 export function renderPage(project, script = '') {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape([project.fields.name, project.fields.role].filter(Boolean).join(' | '))}</title><style>${stylesheet(project.theme)}</style></head><body>${markup(project)}${script ? '<script>' + script + '</script>' : ''}</body></html>`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape([project.fields.name, project.fields.role].filter(Boolean).join(' | '))}</title><style>${stylesheet(project.theme, project)}</style></head><body>${markup(project)}${script ? '<script>' + script + '</script>' : ''}</body></html>`
 }

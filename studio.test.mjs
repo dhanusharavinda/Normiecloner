@@ -9,10 +9,79 @@ import { createQueue } from './queue.mjs'
 import { preset } from './portfolio/model.mjs'
 
 const url = 'https://portfolio.example/'
-const design = { host: 'portfolio.example', theme: preset(3), hasMotion: false, hasWebGL: false }
-const mapper = async (text) => ({ mode: 'local', fields: { name: text } })
+const design = {
+  host: 'portfolio.example',
+  theme: preset(3),
+  elements: [
+    {
+      id: 'e1',
+      kind: 'text',
+      tag: 'strong',
+      section: 'header',
+      text: 'Source name',
+      x: 24,
+      y: 30,
+      w: 240,
+      h: 35,
+      size: 18,
+    },
+    {
+      id: 'e2',
+      kind: 'text',
+      tag: 'h1',
+      section: 'hero',
+      text: 'Source title',
+      x: 24,
+      y: 150,
+      w: 700,
+      h: 100,
+      size: 88,
+    },
+  ],
+  preview: Buffer.from([255, 216, 255, 217]),
+}
 
-async function studio(t, read = async () => design) {
+// Keep both capture and AI behind their normal queue boundaries, with no network calls.
+async function mapper({ text, elements }) {
+  const [name, headline] = text.split('\n')
+  const title = elements.find((element) => element.tag === 'h1')
+  return {
+    fields: { name, headline },
+    bindings: { [elements[0].id]: 'name', [title.id]: 'headline' },
+  }
+}
+
+function client(request) {
+  async function finish(id) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const job = await request('job?id=' + id)
+      if (job.state !== 'working') return job
+      await delay(10)
+    }
+    assert.fail('Mock job did not finish')
+  }
+  async function run(action, body, state) {
+    const input = { requestId: randomUUID(), ...body }
+    const job = await request(action, input)
+    assert.equal(job.id, input.requestId)
+    const result = await finish(job.id)
+    assert.equal(result.state, state, result.message)
+    return result
+  }
+  async function generate(template, text) {
+    const source = await run('prepare', { template }, 'ready')
+    assert.equal(source.template, template)
+    const job = await run('import', { text, sourceId: source.id }, 'done')
+    assert.equal(job.template, template)
+    assert.equal(job.project.generation, source.id)
+    assert.deepEqual(job.project.theme, preset(template))
+    assert.equal(job.project.layout, undefined)
+    return job.project
+  }
+  return { request, finish, run, generate }
+}
+
+async function studio(t, { read = async () => design, match = mapper } = {}) {
   let handle
   const server = createServer((req, res) => handle(req, res))
   server.listen(0, '127.0.0.1')
@@ -22,7 +91,7 @@ async function studio(t, read = async () => design) {
     await new Promise((resolve) => server.close(resolve))
     handle?.close()
   })
-  handle = createStudio({ origin, directory: ':memory:', read, mapper })
+  handle = createStudio({ origin, directory: ':memory:', read, mapper: match })
   const api = origin + '/studio/api/'
   async function account() {
     const headers = { origin, 'x-studio': '1', 'content-type': 'application/json' }
@@ -38,91 +107,237 @@ async function studio(t, read = async () => design) {
       assert.equal(response.headers.get('cache-control'), 'no-store')
       return response.json()
     }
-    async function finish(id) {
-      for (let attempt = 0; attempt < 50; attempt++) {
-        const job = await request('job?id=' + id)
-        if (job.state !== 'working') return job
-        await delay(10)
-      }
-      assert.fail('Mock import did not finish')
-    }
-    return { owner: me.owner, request, finish }
+    return { owner: me.owner, ...client(request) }
   }
   return { origin, api, account }
 }
 
-test('50 overlapping imports share the public design but keep identities, jobs and credits separate', async (t) => {
-  const gate = Promise.withResolvers()
-  let reads = 0
-  const { account } = await studio(t, async (address) => {
-    assert.equal(address, url)
-    reads++
-    await gate.promise
-    return design
+test('50 users share one capture while their queued matches, jobs and credits stay private', async (t) => {
+  const capture = Promise.withResolvers()
+  const matching = Promise.withResolvers()
+  let reads = 0,
+    calls = 0,
+    active = 0,
+    peak = 0
+  const { account } = await studio(t, {
+    async read(address) {
+      assert.equal(address, url)
+      reads++
+      await capture.promise
+      return design
+    },
+    async match(input) {
+      calls++
+      peak = Math.max(peak, ++active)
+      try {
+        await matching.promise
+        return await mapper(input)
+      } finally {
+        active--
+      }
+    },
   })
   const users = await Promise.all(Array.from({ length: 50 }, account))
   assert.equal(new Set(users.map((u) => u.owner)).size, 50)
-  const inputs = users.map(() => ({ url, text: randomUUID(), requestId: randomUUID() }))
+  const sources = users.map(() => ({ url, requestId: randomUUID() }))
+  const inputs = sources.map(({ requestId }) => ({
+    sourceId: requestId,
+    text: randomUUID() + '\nDesigner',
+    requestId: randomUUID(),
+  }))
+  const [alice, bob] = users
+  try {
+    const started = await Promise.all(users.map((u, i) => u.request('prepare', sources[i])))
+    assert.ok(started.every((job) => job.state === 'working' && job.stage === 'prepare'))
+    assert.equal(reads, 1)
+    assert.equal(calls, 0)
+    assert.equal((await alice.request('prepare', sources[0])).id, sources[0].requestId)
+    await alice.request('prepare', sources[1], 409)
+    await bob.request('job?id=' + sources[0].requestId, undefined, 404)
+  } finally {
+    capture.resolve()
+  }
+  await Promise.all(
+    users.map(async (user, i) => {
+      const ready = await user.finish(sources[i].requestId)
+      assert.equal(ready.state, 'ready')
+      assert.equal(ready.host, design.host)
+      assert.equal(ready.count, design.elements.length)
+      assert.equal(ready.preview, 'data:image/jpeg;base64,' + design.preview.toString('base64'))
+      assert.equal(ready.elements, undefined)
+    }),
+  )
+  assert.equal((await alice.request('me')).remaining, 10)
+  await bob.request('import', inputs[0], 409)
   try {
     const started = await Promise.all(users.map((u, i) => u.request('import', inputs[i])))
-    assert.ok(started.every((job) => job.state === 'working'))
-    assert.equal(reads, 1)
-    const retry = await users[0].request('import', inputs[0])
-    assert.equal(retry.id, inputs[0].requestId)
-    await users[0].request('import', inputs[1], 409)
-    await users[1].request('job?id=' + inputs[0].requestId, undefined, 404)
+    assert.ok(started.every((job) => job.state === 'working' && job.stage === 'match'))
+    assert.equal((await alice.request('me')).job, inputs[0].requestId)
+    assert.equal((await alice.request('import', inputs[0])).id, inputs[0].requestId)
+    await alice.request('import', { ...inputs[0], requestId: randomUUID() }, 409)
+    await alice.request('prepare', { url, requestId: randomUUID() }, 409)
+    await bob.request('job?id=' + inputs[0].requestId, undefined, 404)
+    assert.equal(calls, 3)
   } finally {
-    gate.resolve()
+    matching.resolve()
   }
   await Promise.all(
     users.map(async (user, i) => {
       const job = await user.finish(inputs[i].requestId)
       assert.equal(job.state, 'done')
       assert.equal(job.remaining, 9)
-      assert.deepEqual(job.design, design)
-      assert.deepEqual(job.fields, { name: inputs[i].text })
-      assert.equal(JSON.stringify(job).includes(inputs[(i + 1) % users.length].text), false)
+      assert.equal(job.project.generation, sources[i].requestId)
+      assert.deepEqual(job.project.theme, design.theme)
+      assert.deepEqual(job.project.fields, { name: inputs[i].text.split('\n')[0], headline: 'Designer' })
+      assert.deepEqual(
+        job.project.layout.map(({ id, field, y }) => [id, field, y]),
+        [
+          ['e1', 'name', 30],
+          ['e2', 'headline', 150],
+        ],
+      )
+      assert.doesNotMatch(JSON.stringify(job), /Source name|Source title|data:image/)
+      assert.equal(JSON.stringify(job).includes(inputs[(i + 1) % users.length].text.split('\n')[0]), false)
     }),
   )
-  const cached = { url, text: 'Different résumé', requestId: randomUUID() }
-  await users[0].request('import', cached)
-  const again = await users[0].finish(cached.requestId)
-  assert.equal(again.fields.name, cached.text)
+  assert.equal(peak, 3)
+  assert.equal(calls, users.length)
+  assert.equal((await alice.request('import', inputs[0])).remaining, 9)
+  assert.equal(calls, users.length)
+  const cached = await alice.run('prepare', { url }, 'ready')
+  await alice.request('import', inputs[0], 409)
+  const again = await alice.run('import', { sourceId: cached.id, text: 'Different résumé\nWriter' }, 'done')
+  assert.equal(again.project.fields.name, 'Different résumé')
   assert.equal(again.remaining, 8)
-  await users[0].request('import', inputs[0], 409)
-  assert.equal((await users[0].request('me')).remaining, 8)
+  await alice.request('prepare', sources[0], 409)
+  assert.equal((await alice.request('me')).remaining, 8)
+  assert.equal((await bob.request('me')).remaining, 9)
   assert.equal(reads, 1)
 })
 
-test('monthly allowance counts successful imports once and leaves local editing available', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2030, 0, 31) })
-  let attempts = 0
-  const { account } = await studio(t, async () => {
-    if (++attempts === 1) throw Error('private upstream details')
-    return design
+test('failed or incomplete sources and failed AI matches use no credit and can be retried', async (t) => {
+  let reads = 0,
+    calls = 0
+  const { account } = await studio(t, {
+    async read() {
+      if (++reads === 1) throw Error('private upstream details')
+      return reads === 2 ? { ...design, preview: null } : design
+    },
+    async match(input) {
+      if (++calls === 1) throw Error('private model details')
+      if (calls === 2) return { fields: { name: 'Alex' }, bindings: {} }
+      return mapper(input)
+    },
   })
-  const { request, finish } = await account()
-  await request('import', { url, text: '   ', requestId: randomUUID() }, 400)
-  assert.equal(attempts, 0)
-  const text = 'Name: Alex Lane\nRole: Product Designer\nSkills: Prototyping'
-  const failed = await request('import', { url, text, requestId: randomUUID() })
-  const failure = await finish(failed.id)
-  assert.equal(failure.state, 'failed')
-  assert.doesNotMatch(failure.message, /private upstream details/)
-  assert.equal((await request('me')).remaining, 10)
-  for (let i = 1; i <= 10; i++) {
-    const input = { url, text, requestId: randomUUID() }
-    await request('import', input)
-    assert.equal((await finish(input.requestId)).remaining, 10 - i)
-    assert.equal((await request('import', input)).remaining, 10 - i)
+  const { request, run } = await account()
+  const text = 'Alex Lane\nProduct Designer'
+  for (const body of [{}, { url, template: 0 }, { file: '../invalid.zip' }, { template: -1 }]) {
+    await request('prepare', { ...body, requestId: randomUUID() }, 400)
   }
-  await request('import', { url, text, requestId: randomUUID() }, 429)
-  const local = await request('import', { text: 'A résumé', requestId: randomUUID() })
-  assert.equal((await finish(local.id)).remaining, 0)
+  assert.equal(reads, 0)
+  for (let i = 0; i < 2; i++) {
+    const failure = await run('prepare', { url }, 'failed')
+    assert.doesNotMatch(failure.message, /private upstream details/)
+    await request('import', { sourceId: failure.id, text, requestId: randomUUID() }, 409)
+  }
+  const { id: sourceId } = await run('prepare', { url }, 'ready')
+  assert.equal(reads, 3)
+  for (const bad of ['   ', 'x'.repeat(9001)]) {
+    await request('import', { sourceId, text: bad, requestId: randomUUID() }, 400)
+  }
+  assert.equal(calls, 0)
+  for (let i = 0; i < 2; i++) {
+    const failure = await run('import', { sourceId, text }, 'failed')
+    assert.doesNotMatch(failure.message, /private model details/)
+    assert.equal(failure.project, undefined)
+    assert.equal((await request('me')).remaining, 10)
+  }
+  const done = await run('import', { sourceId, text }, 'done')
+  assert.equal(done.remaining, 9)
+  assert.equal(calls, 3)
+})
+
+test('AI questions are bound to the original résumé, owner and round until answers complete the draft', async (t) => {
+  const questions = [
+    { field: 'name', question: 'What display name should be shown?' },
+    { field: 'profile', question: 'Any public profile to link?' },
+  ]
+  const calls = []
+  const { account } = await studio(t, {
+    async match(input) {
+      calls.push(input)
+      if (!input.final) return { questions }
+      return mapper({ ...input, text: input.answers[0].answer + '\n' + input.text })
+    },
+  })
+  const [alice, bob] = await Promise.all([account(), account()])
+  const text = 'Product Designer'
+  const { id: sourceId } = await alice.run('prepare', { template: 0 }, 'ready')
+  const initial = { sourceId, text, requestId: randomUUID() }
+  const interview = await alice.run('import', initial, 'questions')
+  assert.equal(interview.round, 1)
+  assert.deepEqual(interview.questions, questions)
+  assert.deepEqual((await alice.request('import', initial)).questions, questions)
+  assert.equal((await alice.request('me')).remaining, 10)
+  const answer = {
+    sourceId,
+    text,
+    round: interview.round,
+    answers: ['Alex Lane', ''],
+    requestId: randomUUID(),
+  }
+  await bob.request('job?id=' + interview.id, undefined, 404)
+  await bob.request('import', answer, 409)
+  await alice.request('import', { ...answer, answers: ['', ''] }, 400)
+  await alice.request('import', { ...answer, answers: ['Alex Lane'] }, 400)
+  await alice.request('import', { ...answer, round: 0 }, 409)
+  await alice.request('import', { ...answer, text: 'Changed' }, 409)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].final, false)
+  assert.deepEqual(calls[0].answers, [])
+  const done = await alice.run('import', answer, 'done')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].final, true)
+  assert.deepEqual(calls[1].questions, questions)
+  assert.deepEqual(
+    calls[1].answers,
+    questions.map(({ question }, i) => ({ question, answer: answer.answers[i] })),
+  )
+  assert.deepEqual(done.project.fields, { name: answer.answers[0], headline: text })
+  assert.equal(done.project.generation, sourceId)
+  assert.equal(done.remaining, 9)
+  assert.deepEqual(await alice.request('import', answer), done)
+  assert.equal((await alice.request('me')).remaining, 9)
+  assert.equal((await bob.request('me')).remaining, 10)
+})
+
+test('each completed generation costs one monthly credit and editing and publishing stay available at zero', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2030, 0, 31) })
+  const { account } = await studio(t)
+  const { request, run } = await account()
+  const text = 'Alex Lane\nProduct Designer'
+  let project
+  for (let i = 1; i <= 10; i++) {
+    const source = await run('prepare', { template: i - 1 }, 'ready')
+    assert.equal((await request('me')).remaining, 11 - i)
+    const input = { sourceId: source.id, text, requestId: randomUUID() }
+    const job = await run('import', input, 'done')
+    assert.equal(job.remaining, 10 - i)
+    assert.equal((await request('import', input)).remaining, 10 - i)
+    assert.equal(job.project.generation, source.id)
+    project = job.project
+  }
+  await request('prepare', { url, requestId: randomUUID() }, 429)
+  await request('prepare', { template: 1, requestId: randomUUID() }, 429)
+  project.fields.headline = 'Edited after generation'
+  await request('publish', { slug: 'alex', version: null, project })
+  const me = await request('me')
+  assert.equal(me.remaining, 0)
+  assert.equal(me.site.project.fields.headline, project.fields.headline)
   t.mock.timers.tick(86_400_000)
   assert.equal((await request('me')).remaining, 10)
-  const next = await request('import', { url, text, requestId: randomUUID() })
-  assert.equal((await finish(next.id)).remaining, 9)
+  const next = await run('prepare', { url }, 'ready')
+  assert.equal((await run('import', { sourceId: next.id, text }, 'done')).remaining, 9)
 })
 
 test('publication escapes text, isolates ownership, prevents stale writes and revokes links', async (t) => {
@@ -140,18 +355,29 @@ test('publication escapes text, isolates ownership, prevents stale writes and re
     text: 'Unpublished raw input',
   }
   const input = { slug: 'My-Folio', version: null, project: { fields, theme: preset(3) } }
+  const missing = await alice.request('publish', input, 409)
+  assert.match(missing.error, /Generate/)
+  const unearned = await alice.run('prepare', { template: 3 }, 'ready')
+  input.project.generation = unearned.id
+  await alice.request('publish', input, 409)
+  assert.equal((await alice.request('me')).site, null)
+  const generated = await alice.generate(3, 'A & B\nOriginal headline')
+  input.project = { ...generated, fields }
+  await bob.request('publish', input, 409)
   const published = await alice.request('publish', input)
   assert.equal(published.url, origin + '/p/my-folio')
-  await bob.request('publish', input, 409)
+  const bobProject = await bob.generate(3, 'Bob\nWriter')
+  await bob.request('publish', { ...input, project: bobProject }, 409)
   await bob.request('unpublish', { version: published.version }, 409)
   assert.equal((await bob.request('me')).site, null)
-  const other = await bob.request('publish', { ...input, slug: 'other-site' })
+  const other = await bob.request('publish', { ...input, slug: 'other-site', project: bobProject })
   const page = await fetch(published.url)
   assert.equal(page.status, 200)
   const html = await page.text()
   assert.match(html, /A &amp; B/)
   assert.match(html, /&lt;script&gt;example\(\)&lt;\/script&gt;/)
   assert.doesNotMatch(html, /<script>|Unpublished raw input/)
+  assert.equal(html.includes(generated.generation), false)
   const etag = { 'If-None-Match': page.headers.get('etag') }
   assert.equal((await fetch(published.url, { headers: etag })).status, 304)
   await alice.request('publish', input, 409)
@@ -163,7 +389,7 @@ test('publication escapes text, isolates ownership, prevents stale writes and re
   await alice.request('unpublish', { version: updated.version })
   assert.equal((await fetch(updated.url)).status, 404)
   assert.equal((await fetch(other.url)).status, 200)
-  assert.equal((await alice.request('me')).remaining, 10)
+  assert.equal((await alice.request('me')).remaining, 9)
 })
 
 test('bounded queue rejects overflow and frees lanes after work errors', async () => {
@@ -197,7 +423,7 @@ test('bounded queue rejects overflow and frees lanes after work errors', async (
 test('hosted accounts publish to a wildcard host without exposing the builder or internal files', async (t) => {
   const host = 'editor.example.org'
   const origin = 'https://' + host
-  const handle = createStudio({ origin, domain: 'sites.example.com', directory: ':memory:' })
+  const handle = createStudio({ origin, domain: 'sites.example.com', directory: ':memory:', mapper })
   const server = createServer(handle)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -233,7 +459,16 @@ test('hosted accounts publish to a wildcard host without exposing the builder or
     (await proxy('/studio/api/signup', { username: 'reader', password: randomUUID() })).status,
     200,
   )
+  const user = client(async (action, body, status = 200) => {
+    const response = await proxy('/studio/api/' + action, body)
+    assert.equal(response.status, status, action)
+    return JSON.parse(response.data)
+  })
+  await user.request('publish', publish, 409)
+  await user.request('prepare', { file: 'saved.zip', requestId: randomUUID() }, 400)
+  publish.project = await user.generate(0, 'Reader\nHello')
   const result = await proxy('/studio/api/publish', publish)
+  assert.equal(result.status, 200)
   assert.equal(JSON.parse(result.data).url, 'https://reader.sites.example.com')
   const site = await proxy('/', null, 'reader.sites.example.com')
   assert.match(site.data, /<h1>Hello<\/h1>/)
@@ -253,7 +488,7 @@ test('hosted accounts publish to a wildcard host without exposing the builder or
   ]) {
     assert.equal((await proxy(path)).status, 404)
   }
-  const client = await proxy('/studio/app.mjs')
-  assert.equal(client.status, 200)
-  assert.doesNotMatch(client.data, /sourceMappingURL|OPENAI_API_KEY|api\.openai\.com|scrypt/)
+  const app = await proxy('/studio/app.mjs')
+  assert.equal(app.status, 200)
+  assert.doesNotMatch(app.data, /sourceMappingURL|OPENAI_API_KEY|api\.openai\.com|scrypt/)
 })

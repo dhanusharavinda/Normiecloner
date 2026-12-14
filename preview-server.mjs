@@ -60,6 +60,7 @@ async function serve(s, req, res) {
   const internal = req.headers['sec-fetch-site'] === 'same-origin'
   if (!internal && !(dest === 'iframe' && url.searchParams.get('preview') === s.key)) return deny()
   if (dest === 'document' || dest === 'serviceworker') return deny()
+  if (s.budget && --s.budget.requests < 0) return deny(429)
   let path
   try {
     path = decodeURIComponent(url.pathname)
@@ -102,6 +103,10 @@ async function serve(s, req, res) {
     }
     headers['Content-Range'] = 'bytes ' + bounds.join('-') + '/' + length
     headers['Content-Length'] = bounds[1] - bounds[0] + 1
+  }
+  if (s.budget) {
+    s.budget.bytes -= headers['Content-Length']
+    if (s.budget.bytes < 0 || headers['Content-Length'] > 40_000_000) return deny(413)
   }
   res.writeHead(bounds ? 206 : 200, headers)
   if (req.method === 'HEAD' || length === 0) return res.end()
@@ -189,6 +194,25 @@ async function open(file, parent) {
     throw error
   }
 }
+
+// Internal, short-lived playback for inspecting a saved build. ZIP entries
+// and the listener stay private to the preview server.
+export async function withArchivePreview(file, parent, inspect) {
+  const preview = await open(file, parent)
+  const session = sessions.get(preview.key)
+  try {
+    if (!preview.base) throw Error('This archive has no playable pages.')
+    // The browser bridge buffers each response. Limit repeated reads to the
+    // same aggregate budget as the hosted clone builder.
+    session.budget = { requests: 1800, bytes: 240_000_000 }
+    const quality = JSON.parse(await read(session, 'quality.json', 4194304))
+    const tour = await read(session, 'TOUR.md', 65536)
+    return await inspect({ ...preview, quality: quality.summary, tour })
+  } finally {
+    session.close()
+  }
+}
+
 export async function previewAPI(req, u, origin, resolve, send) {
   if (req.method !== 'POST' || req.headers.origin !== origin || req.headers['x-local'] !== '1')
     return send({}, undefined, 403)
