@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+export const sceneAsset = /\.(?:wasm|glb|gltf|bin|drc|basis|ktx2?|dds|hdr|exr|glsl|vert|frag|wgsl)$/i
 const hash=(alg,b)=>createHash(alg).update(b).digest('base64')
 const ignored=/(?:analytics|tagmanager|doubleclick|pixel\.|cookieyes|googletag|recaptcha|facebook\.net|hotjar|sentry|segment\.com|auth0|intercom|stripe\.com)/i
 export function remoteFiles(localPath){
@@ -7,7 +8,9 @@ export function remoteFiles(localPath){
  async function observe(res,origin){
   const u=new URL(res.url()),type=res.request().resourceType()
   if(u.origin===origin||u.protocol!=='https:'||u.username||u.password||u.port||ignored.test(u.hostname))return
-  if(!['script','stylesheet','font','fetch','media','image'].includes(type)||used>90000000)return
+  const scene=sceneAsset.test(u.pathname)
+  if(!['script','stylesheet','font','fetch','media','image'].includes(type)&&!(scene&&type==='xhr'))return
+  if(used>=90000000||collected.size>=2500)return
   try{if(res.request().frame().parentFrame())return}catch{return}
   let key=localPath(u.href,u.origin)
   if(type==='font'&&!key){
@@ -16,12 +19,12 @@ export function remoteFiles(localPath){
    if(ext)key='/fonts/'+createHash('sha256').update(u.href).digest('hex').slice(0,20)+'.'+ext
   }
   if(!key||collected.has(u.href)||res.status()!==200||res.request().method()!=='GET')return
-  if(type==='fetch'&&!/\.(webm|mp4|mp3|ogg|png|avif|webp|jpe?g|woff2?)$/i.test(key))return
+  if(type==='fetch'&&!scene&&!/\.(webm|mp4|mp3|ogg|png|avif|webp|jpe?g|woff2?)$/i.test(key))return
   const headers=res.headers()
   if(/html/i.test(headers['content-type'])||Number(headers['content-length'])>40000000)return
   if(type==='script'&&!/\.m?js$/i.test(key))return
   const data=await res.body()
-  if(!data.length||data.length>40000000||collected.has(u.href))return
+  if(!data.length||data.length>40000000||used+data.length>90000000||collected.size>=2500||collected.has(u.href))return
   used+=data.length
   collected.set(u.href,{key,u,data,type})
  }

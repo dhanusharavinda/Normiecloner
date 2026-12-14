@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Portfolio studio · Normie</title>
+    <link rel="icon" href="/studio/mark.svg" />
+    <link rel="stylesheet" href="/studio/style.css" />
+    <script type="module" src="/studio/app.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <a id="brand" href="/studio" aria-label="Normie"><img src="/studio/mark.svg" alt="" />normie</a>
+      <h1>Portfolio studio</h1>
+      <span id="saved" role="status"></span>
+      <button id="undo" aria-label="Undo edit" title="Undo edit" disabled>↶</button>
+      <button id="redo" aria-label="Redo edit" title="Redo edit" disabled>↷</button>
+      <button id="logout" hidden>Sign out</button>
+      <button class="primary" id="publish" disabled>Publish</button>
+    </header>
+    <main>
+      <aside>
+        <nav aria-label="Portfolio editor">
+          <button data-tab="start" aria-pressed="true">Start</button>
+          <button data-tab="content" aria-pressed="false">Content</button>
+          <button data-tab="style" aria-pressed="false">Design</button>
+        </nav>
+        <div class="scroll">
+          <div id="notice" role="status" hidden></div>
+          <div id="start">
+            <h2>Make it yours</h2>
+            <p>Start with a design you like. Add a résumé to fill in the details.</p>
+            <form id="import">
+              <label for="reference">Website URL</label>
+              <input
+                id="reference"
+                inputmode="url"
+                autocomplete="off"
+                placeholder="https://your-site.com"
+                maxlength="4096"
+              />
+              <p class="hint">Use a public page you can reuse. We match its layout, colours and motion.</p>
+              <label for="template">Or choose a template</label>
+              <select id="template"></select>
+              <label for="file">Résumé</label>
+              <label class="upload" for="file">
+                <strong id="fileName">Choose or drop a file</strong>
+                <span>PDF, DOCX or TXT · Up to 5 MB</span>
+                <input type="file" id="file" accept=".txt,.pdf,.docx" />
+              </label>
+              <label for="resume">Or paste résumé text</label>
+              <textarea
+                id="resume"
+                placeholder="Name, role, skills, projects…"
+                rows="4"
+                maxlength="32000"
+                autocomplete="off"
+              ></textarea>
+              <button type="button" class="quiet" id="clear" hidden>Clear résumé</button>
+              <label id="aiRow" class="check" hidden
+                ><input type="checkbox" id="useAI" />Send résumé text to OpenAI to help match fields</label
+              >
+              <p class="hint" id="privacy">
+                Local matching is on. Review all personal details before publishing.
+              </p>
+              <button id="create" class="primary" disabled>Create draft</button>
+              <p id="cost"></p>
+            </form>
+          </div>
+          <div id="content" hidden>
+            <h2>Portfolio details</h2>
+            <p id="questions"></p>
+            <form id="profile" autocomplete="off"></form>
+          </div>
+          <div id="style" hidden>
+            <h2>Design</h2>
+            <label for="look">Template</label>
+            <select id="look"></select>
+            <div class="colors">
+              <label>Paper<input type="color" data-theme="background" /></label>
+              <label>Text<input type="color" data-theme="ink" /></label>
+              <label>Accent<input type="color" data-theme="accent" /></label>
+            </div>
+            <label
+              >Typography<select data-theme="font">
+                <option value="serif">Serif</option>
+                <option value="sans">Sans serif</option>
+                <option value="mono">Monospace</option>
+              </select></label
+            >
+            <label
+              >Headline size<input data-theme="headingScale" type="range" min="3" max="13" step=".1"
+            /></label>
+            <label
+              >Headline weight<input data-theme="weight" type="range" min="300" max="900" step="100"
+            /></label>
+            <label
+              >Layout<select data-theme="layout">
+                <option value="split">Side by side</option>
+                <option value="grid">Editorial grid</option>
+                <option value="stack">Stacked</option>
+              </select></label
+            >
+            <label
+              >Alignment<select data-theme="align">
+                <option value="left">Left</option>
+                <option value="center">Centred</option>
+              </select></label
+            >
+            <label
+              >Projects per row<select data-theme="columns">
+                <option value="1">One</option>
+                <option value="2">Two</option>
+                <option value="3">Three</option>
+              </select></label
+            >
+            <label>Image corners<input data-theme="radius" type="range" min="0" max="40" /></label>
+            <label
+              >Motion<select data-theme="motion">
+                <option value="none">Still</option>
+                <option value="reveal">Fade in</option>
+                <option value="ambient">Flowing lines</option>
+                <option value="webgl">WebGL ribbon</option>
+              </select></label
+            >
+            <p class="hint">A portrait replaces the animated artwork.</p>
+            <h3>Section order</h3>
+            <div id="order"></div>
+          </div>
+        </div>
+      </aside>
+      <section aria-label="Live preview">
+        <div class="toolbar">
+          <b id="previewLabel">Live preview</b>
+          <a id="live" href="#" target="_blank" rel="noopener" hidden>View site ↗</a>
+          <button id="desktop" aria-pressed="true">Full width</button>
+          <button id="phone" aria-pressed="false">Phone</button>
+        </div>
+        <div id="stage">
+          <iframe
+            title="Your portfolio"
+            srcdoc="<!doctype html><html lang=en><head><meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'&quot;></head><body></body></html>"
+          ></iframe>
+        </div>
+      </section>
+    </main>
+    <dialog id="account">
+      <h2>Portfolio studio</h2>
+      <p>Use a username and a password of at least 12 characters. Keep them safe for future edits.</p>
+      <form id="auth">
+        <label
+          >Username<input
+            name="username"
+            required
+            pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{2,31}"
+            minlength="3"
+            maxlength="32"
+            autocomplete="username"
+        /></label>
+        <label
+          >Password<input
+            name="password"
+            type="password"
+            required
+            minlength="12"
+            maxlength="128"
+            autocomplete="current-password"
+        /></label>
+        <p role="alert" id="authError"></p>
+        <button class="primary" value="login">Sign in</button>
+        <button value="signup">Create account</button>
+      </form>
+    </dialog>
+    <dialog id="share">
+      <button class="close" aria-label="Close" type="button">×</button>
+      <h2 id="publishTitle">Publish portfolio</h2>
+      <p id="scope"></p>
+      <form id="publishForm">
+        <label for="slug">Site address</label>
+        <input
+          id="slug"
+          required
+          minlength="3"
+          maxlength="32"
+          pattern="[a-z0-9][a-z0-9\-]{1,30}[a-z0-9]"
+          autocomplete="off"
+          placeholder="alex-lee"
+        />
+        <p id="address"></p>
+        <p id="review"></p>
+        <button class="primary" id="confirm">Publish</button>
+      </form>
+      <div id="result" hidden>
+        <a id="published" target="_blank" rel="noopener"></a>
+        <button id="copy">Copy link</button>
+        <button id="remove">Unpublish</button>
+      </div>
+      <p id="shareError" role="alert"></p>
+    </dialog>
+  </body>
+</html>

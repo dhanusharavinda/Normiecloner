@@ -1,5 +1,5 @@
 import {pageData} from './page-data.mjs'
-import {remoteFiles} from './remote-files.mjs'
+import {remoteFiles,sceneAsset} from './remote-files.mjs'
 import {createHash} from 'node:crypto'
 export function localPath(raw,origin){
  const u=new URL(raw)
@@ -7,7 +7,10 @@ export function localPath(raw,origin){
  // Decode filenames once for disk. Keep encoded separators and reserved characters out.
  if(/%(?:2f|5c|25|2e)/i.test(u.pathname))return null
  try{p=decodeURIComponent(u.pathname)}catch{return null}
- if(u.origin!==origin||!/^\/(?:[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\/)*[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\.(js|mjs|wasm|json|css|webmanifest|webp|avif|png|jpe?g|gif|ico|svg|woff2?|ttf|otf|mp4|mp3|ogg|webm|wav|glb|gltf|bin|ktx2|hdr|vtt)$/iu.test(p)||p.split('/').some(part=>part==='..'||part==='.'||part.endsWith('.')||part.endsWith(' '))||p.length>205||/^\/(_next|__capture|api)\//i.test(p)||/\/(con|nul|prn|aux|lpt\d|com\d)([.\/]|$)/i.test(p))return null
+ if(u.origin!==origin||u.username||u.password||p.length>205)return null
+ if(!/^\/(?:[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\/)*[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\.[a-z0-9]+$/iu.test(p))return null
+ if(!sceneAsset.test(p)&&!/\.(m?js|json|css|webmanifest|webp|avif|png|jpe?g|gif|ico|svg|woff2?|ttf|otf|mp4|mp3|ogg|webm|wav|vtt)$/i.test(p))return null
+ if(p.split('/').some(part=>part.endsWith('.')||part.endsWith(' '))||/^\/(_next|__capture|api)\//i.test(p)||/\/(con|nul|prn|aux|lpt\d|com\d)([.\/]|$)/i.test(p))return null
  return p
 }
 // Never write into Next's internal namespace. Rewrites expose just the exact files we captured.
@@ -16,7 +19,8 @@ export function reservedPath(raw,origin){
  const u=new URL(raw)
  if(u.origin!==origin||u.username||u.password)return null
  const p=u.pathname
- if(!/^\/(?:_next\/static\/(?:[\w.-]+\/)*[\w.~-]+\.(?:m?js|css|woff2?|ttf|otf|wasm|avif|webp|png|svg|jpe?g|gif|ico|mp4|webm|mp3|ogg|wav)|api\/media\/(?:[\w.-]+\/)*[\w.~-]+\.(?:avif|webp|png|svg|jpe?g|gif|mp4|webm|mp3|ogg|wav))$/i.test(p))return null
+ const scene=/^\/_next\/static\/(?:[\w.-]+\/)*[\w.~-]+$/i.test(p)&&sceneAsset.test(p)
+ if(!scene&&!/^\/(?:_next\/static\/(?:[\w.-]+\/)*[\w.~-]+\.(?:m?js|css|woff2?|ttf|otf|avif|webp|png|svg|jpe?g|gif|ico|mp4|webm|mp3|ogg|wav)|api\/media\/(?:[\w.-]+\/)*[\w.~-]+\.(?:avif|webp|png|svg|jpe?g|gif|mp4|webm|mp3|ogg|wav))$/i.test(p))return null
  return localPath(origin+isolated+p,origin)
 }
 function storedPath(raw,origin){
@@ -28,13 +32,92 @@ function validReservedType(key,mime){
  if(/\.css$/i.test(key))return /^text\/css\b/i.test(mime)
  if(/\.(woff2?|ttf|otf)$/i.test(key))return /^(font\/|application\/(?:font-|octet-stream))/i.test(mime)
  if(/\.wasm$/i.test(key))return /^application\/wasm\b/i.test(mime)
+ if(sceneAsset.test(key))return /^(?:application\/(?:octet-stream|json|x-glsl|x-shader)|model\/[\w.+-]+|image\/(?:ktx2?|vnd.radiance)|text\/(?:plain|x-glsl|x-shader))(?:\s*;|$)/i.test(mime)
  return /^(?:video|audio|image)\/(?!svg)/i.test(mime)||(/\.svg$/i.test(key)&&/^image\/svg\+xml/i.test(mime))
+}
+
+const supplementalFile = /\.(?:ico|png|svg|webp|avif|jpe?g|gif|m?js|css|woff2?)$/i
+
+// Resolve modules against their importer, fetch() against the document, and
+// glTF textures and buffers against the scene file. Never execute lazy code.
+function dependencies(path, data, pageURL, target) {
+ const origin = new URL(pageURL).origin
+ const source = path.startsWith(isolated + '/') ? path.slice(isolated.length) : path
+ const add = (value, base = origin + source) => {
+  if (typeof value !== 'string' || value.length > 512 || target.size >= 500) return
+  try {
+   const url = new URL(value, base)
+   if (url.origin !== origin || url.username || url.password) return
+   if (!sceneAsset.test(url.pathname) && !supplementalFile.test(url.pathname)) return
+   url.hash = ''
+   target.add(url.href)
+  } catch {}
+ }
+ if (/\.gltf$/i.test(path)) {
+  try {
+   const scene = JSON.parse(data.toString('utf8'))
+   for (const list of [scene.buffers, scene.images]) {
+    if (Array.isArray(list)) for (const item of list.slice(0, 100)) add(item?.uri)
+   }
+  } catch {}
+  return
+ }
+ const code = data.toString('utf8')
+ if (path.startsWith(isolated + '/_next/static/')) {
+  for (const match of code.matchAll(/["'](?:\/_next\/)?(static\/chunks\/[\w.~/-]{1,204}\.(?:js|css))["']/g)) {
+   add('/_next/' + match[1])
+  }
+ }
+ for (const match of code.matchAll(/\b(?:import\s*(?:\(\s*)?|from\s*)["'](\.{0,2}\/[^"'\s\\]{1,510}\.m?js(?:\?[^"'\s\\]{1,100})?)["']/gi)) {
+  add(match[1])
+ }
+ for (const match of code.matchAll(/\bnew\s+URL\s*\(\s*["']([^"'\\]{1,512})["']\s*,\s*import\.meta\.url\s*\)/g)) {
+  add(match[1])
+ }
+ for (const match of code.matchAll(/\bfetch\s*\(\s*["']([^"'\\]{1,512})["']\s*\)/g)) {
+  if (sceneAsset.test(match[1].split(/[?#]/)[0])) add(match[1],pageURL)
+ }
+}
+
+// Keep both concurrency and bytes bounded even for chunked responses. The
+// response observer saves successful requests just like ordinary page loads.
+async function fetchSupplemental(urls) {
+ const signal = AbortSignal.timeout(4500)
+ let offset = 0
+ let remaining = 32000000
+ async function worker() {
+  while (offset < urls.length && remaining > 0 && !signal.aborted) {
+   const url = urls[offset++]
+   try {
+    const response = await fetch(url, {credentials:'omit', redirect:'error', cache:'no-store', signal})
+    if (!response.body) continue
+    const reader = response.body.getReader()
+    const limit = Math.min(8000000, remaining)
+    if (!response.ok || Number(response.headers.get('content-length')) > limit) {
+     await reader.cancel()
+     continue
+    }
+    let bytes = 0
+    while (true) {
+     const {done, value} = await reader.read()
+     if (done) break
+     bytes += value.byteLength
+     remaining -= value.byteLength
+     if (bytes > limit || remaining <= 0) {
+      await reader.cancel()
+      break
+     }
+    }
+   } catch {}
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(urls.length,4)},worker))
 }
 
 export function archive(){
  const aliases=new Map(),components=pageData()
  const remote=remoteFiles(localPath)
- const entries=new Map(),docs=[],issues=new Set(),seen=new Set()
+ const entries=new Map(),docs=[],issues=new Set(),seen=new Set(),loading=new Map()
  let total=0;const empty=new Map()
  const add=(key,data)=>{
   if(!key||!data.length)return
@@ -47,7 +130,7 @@ export function archive(){
   entries.set(key,data);total+=data.length
  }
  async function observe(response,origin){
-  if(response.status()!==200||response.request().method()!=='GET')return
+  if(response.status()!==200||response.request().method()!=='GET'||response.request().headers?.().authorization)return
   if(new URL(response.url()).origin!==origin)return remote.observe(response,origin)
   if(/^text\/x-component\b/i.test(response.headers()['content-type']||''))return components.observe(response,origin)
   const alias=reservedPath(response.url(),origin)
@@ -57,14 +140,17 @@ export function archive(){
   if(!key||seen.has(response.url())||Number(response.headers()['content-length'])>40000000)return
   if(!['script','fetch','xhr','other','manifest','image','stylesheet','font','media'].includes(response.request().resourceType()))return
   if(/text\/html/.test(response.headers()['content-type']))return
+  if(loading.has(response.url()))return
   try{
-   const data=await response.body()
+   const body=response.body()
+   loading.set(response.url(),body)
+   const data=await body
    if(!data.length){if(!entries.has(key))empty.set(key,response.url());return}
    if(data.length>40000000)return
    seen.add(response.url())
    add(key,data)
    if(alias&&entries.has(key))aliases.set(new URL(response.url()).pathname,alias)
-  }catch{}
+  }catch{}finally{loading.delete(response.url())}
  }
  async function record(res,i){
   const bytes=await res.body()
@@ -147,44 +233,71 @@ export function archive(){
   return manifest
  }
  async function supplement(page){
-  const origin=new URL(page.url()).origin
-  const target=new Set(await page.evaluate(()=>[...document.querySelectorAll('link[rel~="icon"],link[rel="modulepreload"],link[rel="preload"],link[rel="prefetch"]')].map(e=>e.href)))
+  const pageURL = page.url()
+  const {origin, pathname} = new URL(pageURL)
+  const target=new Set(await page.evaluate(()=>[...document.querySelectorAll('link[rel~="icon"],link[rel="modulepreload"],link[rel="preload"],link[rel="prefetch"]')].slice(0,200).map(e=>e.href)))
+  const inline = await page.evaluate(() => {
+   let budget = 500000
+   const sources = []
+   for (const script of document.querySelectorAll('script[type="module"]:not([src])')) {
+    if (sources.length === 32) break
+    const code = script.textContent
+    if (code.length > budget) continue
+    budget -= code.length
+    sources.push(code)
+   }
+   return sources
+  })
+  for (const code of inline) dependencies(pathname,code,pageURL,target)
   // Hydration can remove preload and prefetch links from the active DOM.
   for(const d of docs){
    if(d.origin!==origin)continue
    for(const [tag] of d.bytes.toString().matchAll(/<link\b[^>]{1,1800}>/gi)){
+    if(target.size>=500)break
     if(!/\brel=["'](?:prefetch|preload|modulepreload)["']/i.test(tag))continue
     const href=tag.match(/\bhref=["']([^"']+)["']/i)?.[1]
     if(href)try{target.add(new URL(href.replaceAll('&amp;','&'),d.origin+d.path).href)}catch{}
    }
   }
   const variants=await page.evaluate(()=>[...new Set([...document.querySelectorAll('img[src],img[srcset],picture source[srcset]')].flatMap(img=>[img.src,...img.srcset.split(',').map(v=>v.trim().split(/\s+/)[0])]).filter(v=>v&&!v.startsWith('data:')))].slice(0,120))
-  for(const ref of variants){try{target.add(new URL(ref,page.url()).href)}catch{}}
+  for(const ref of variants){try{target.add(new URL(ref,pageURL).href)}catch{}}
+  const knownPaths = new Set([...target].map(value => value.split('?')[0]))
   for(const d of docs){
    if(d.origin!==origin)continue
    for(const hit of d.bytes.toString().matchAll(/(?:^|["'\s(\\])((?:\/)?_next\/static\/[\w.~/-]+\.(?:js|css|woff2?|ttf|otf)|\/api\/media\/[\w.~/-]+\.(?:webp|avif|png|jpe?g|gif))(?:\?[^"'\s\\)]*)?/gi)){
+    if(target.size>=500)break
     const u=new URL('/'+hit[1].replace(/^\//,''),origin)
-    if(reservedPath(u.href,origin)&&![...target].some(x=>x.split('?')[0]===u.href))target.add(u.href)
-   }
-  }
-  for(const [path,data] of entries){
-   if(!/\.m?js$/.test(path)||data.length>5000000)continue
-   if(path.startsWith(isolated+'/_next/static/')){
-    for(const match of data.toString().matchAll(/["'](?:\/_next\/)?(static\/chunks\/[\w.~/-]+\.(?:js|css))["']/g)){
-     const u=origin+'/_next/'+match[1]
-     if(reservedPath(u,origin))target.add(u)
-    }
-   }
-   for(const match of data.toString().matchAll(/\bimport\s*\(\s*["'](\.{0,2}\/[a-z0-9./_-]+\.m?js)["']\s*\)/gi)){
-    target.add(new URL(match[1],origin+(path.startsWith(isolated+"/")?path.slice(isolated.length):path)).href)
+    if(!knownPaths.has(u.href)&&reservedPath(u.href,origin))target.add(u.href)
    }
   }
   for(const url of empty.values())if(new URL(url).origin===origin)target.add(url)
-  const more=[...target].filter(u=>{try{const key=storedPath(u,origin);return key&&!entries.has(key)&&/\.(ico|png|svg|webp|avif|jpe?g|m?js|css|woff2?)$/i.test(key)}catch{return false}}).slice(0,100)
-  await page.evaluate(urls=>Promise.allSettled(urls.map(async u=>{
-   const r=await fetch(u,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(9000)})
-   if(r.ok&&Number(r.headers.get('content-length'))<8000000)await r.arrayBuffer()
-  })),more)
+  const scanned = new Set(), requested = new Set()
+  let scanBudget = 16000000
+  // Up to three layers, e.g. a deferred module, its glTF, then its textures.
+  for (let depth = 0; depth < 3 && requested.size < 100; depth++) {
+   for (const [path, data] of entries) {
+    if (scanned.has(path) || !/\.(?:m?js|gltf)$/i.test(path)) continue
+    if (data.length > 5000000 || data.length > scanBudget) continue
+    scanned.add(path)
+    scanBudget -= data.length
+    dependencies(path, data, pageURL, target)
+   }
+   const urls = []
+   for (const url of target) {
+    if (requested.size >= 100) break
+    let key
+    try { key = storedPath(url,origin) } catch { continue }
+    if (!key || entries.has(key) || requested.has(key)) continue
+    if (key.startsWith(isolated+'/') && !reservedPath(url,origin)) continue
+    if (!sceneAsset.test(key) && !supplementalFile.test(key)) continue
+    requested.add(key)
+    urls.push(url)
+   }
+   if (!urls.length) break
+   await page.evaluate(fetchSupplemental,urls)
+   await Promise.allSettled(urls.map(url => loading.get(url)))
+   target.clear()
+  }
  }
  return {record,observe,write,supplement,warn:s=>issues.add(s)}
 }

@@ -1,0 +1,118 @@
+export const limits = {
+  name: 120,
+  role: 120,
+  headline: 240,
+  bio: 1500,
+  email: 254,
+  skills: 600,
+  experience: 2000,
+  education: 2000,
+  section: 80,
+  title1: 160,
+  body1: 1500,
+  link1: 1024,
+  title2: 160,
+  body2: 1500,
+  link2: 1024,
+  alt1: 180,
+  alt2: 180,
+  profile: 1024,
+}
+export const sections = ['intro', 'projects', 'skills', 'experience', 'education', 'contact']
+export const templates = [
+  ['Folio', 'Product design', '#f5f2e9', '#162c27', '#ce4928', 'serif', 'split', 'webgl', 7.4, 400],
+  ['Source', 'Development', '#101915', '#e6efe6', '#bdf498', 'mono', 'stack', 'reveal', 6.4, 600],
+  ['Evidence', 'Data analytics', '#f2f6fb', '#102945', '#2462c7', 'sans', 'grid', 'ambient', 6.6, 700],
+  ['Byline', 'Writing', '#fff6f0', '#57262b', '#ab3545', 'serif', 'stack', 'none', 7.9, 400],
+  ['Cut', 'Video editing', '#181817', '#fffdf7', '#ffdf46', 'sans', 'split', 'webgl', 8, 900],
+  ['Signal', 'Marketing', '#ffdfd4', '#492416', '#9e311b', 'sans', 'stack', 'ambient', 8.8, 700],
+  ['Fieldnotes', 'Research', '#f3efd9', '#36321b', '#70651b', 'serif', 'grid', 'reveal', 6.8, 400],
+  ['Studio', 'Brand design', '#ffdbed', '#181b50', '#354dce', 'sans', 'split', 'ambient', 8.6, 900],
+  ['Bridge', 'Career change', '#ebf4ef', '#153937', '#166356', 'serif', 'split', 'reveal', 6.9, 400],
+  ['Debut', 'First job', '#eef0fb', '#232a40', '#335cb4', 'sans', 'stack', 'webgl', 7.2, 600],
+]
+export function preset(index) {
+  const [name, , background, ink, accent, font, layout, motion, headingScale, weight] = templates[index]
+  return {
+    background,
+    ink,
+    accent,
+    font,
+    layout,
+    motion,
+    headingScale,
+    weight,
+    align: ['Byline', 'Debut'].includes(name) ? 'center' : 'left',
+    radius: ['Folio', 'Bridge', 'Debut'].includes(name) ? 18 : 0,
+    columns: ['Source', 'Fieldnotes', 'Byline'].includes(name) ? 1 : 2,
+    order:
+      name === 'Bridge'
+        ? ['intro', 'experience', 'skills', 'projects', 'education', 'contact']
+        : [...sections],
+  }
+}
+
+export function link(value) {
+  if (!value) return ''
+  try {
+    const url = new URL(value)
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.href
+  } catch {}
+  return ''
+}
+
+export function cleanTheme(raw = {}) {
+  const theme = preset(0)
+  for (const key of ['background', 'ink', 'accent']) {
+    if (typeof raw[key] === 'string' && /^#[a-f0-9]{6}$/i.test(raw[key])) theme[key] = raw[key]
+  }
+  const choices = {
+    font: ['serif', 'sans', 'mono'],
+    layout: ['stack', 'split', 'grid'],
+    motion: ['none', 'reveal', 'ambient', 'webgl'],
+    align: ['left', 'center'],
+  }
+  for (const [key, values] of Object.entries(choices)) {
+    if (values.includes(raw[key])) theme[key] = raw[key]
+  }
+  for (const [key, min, max] of [
+    ['weight', 300, 900],
+    ['radius', 0, 40],
+    ['headingScale', 3, 13],
+    ['columns', 1, 3],
+  ]) {
+    if (Number.isFinite(raw[key]))
+      theme[key] = Math.max(min, Math.min(max, key === 'headingScale' ? raw[key] : Math.round(raw[key])))
+  }
+  const order = Array.isArray(raw.order) ? raw.order.filter((key) => sections.includes(key)) : []
+  theme.order = [...new Set([...order, ...sections])]
+  return theme
+}
+
+export function cleanProject(project) {
+  const fields = {}
+  for (const [key, max] of Object.entries(limits)) {
+    const value = project.fields?.[key]
+    if (typeof value !== 'string' || !value.trim()) continue
+    if (value.length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value))
+      throw Error('Check the length or format of ' + key + '.')
+    const text = value.trim()
+    if (['link1', 'link2', 'profile'].includes(key) && !link(text))
+      throw Error('Links must start with https:// or http://.')
+    if (key === 'email' && !/^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$/.test(text))
+      throw Error('Check your email address.')
+    fields[key] = text
+  }
+  for (const key of ['photo1', 'photo2', 'portrait']) {
+    const image = project.fields?.[key]
+    if (!image) continue
+    if (
+      typeof image !== 'string' ||
+      image.length > 450000 ||
+      !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(image)
+    )
+      throw Error('Choose a smaller image and try again.')
+    fields[key] = image
+  }
+  return { fields, theme: cleanTheme(project.theme) }
+}

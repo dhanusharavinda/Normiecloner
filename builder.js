@@ -263,6 +263,10 @@ function hint() {
       ? 'Only copy sites you have permission to use.'
       : 'Export the layout without the original scripts.')
 }
+document.querySelector('.studioLink').addEventListener('click', () => {
+  const reference = form.elements.url.value.trim()
+  if (reference) sessionStorage.setItem('normieReference', reference)
+})
 form.onchange = hint
 hint()
 $('guideBtn').onclick = () => $('guide').showModal()
@@ -289,10 +293,7 @@ async function init() {
     if (item) return reveal(item)
     throw Error('This download is no longer available.')
   }
-  const active = params.has('job')
-    ? await json('/local/status?id=' + encodeURIComponent(params.get('job')))
-    : await json('/local/current')
-  if (active.id) return follow(active)
+  if (params.has('job')) return follow(await json('/local/status?id=' + encodeURIComponent(params.get('job'))))
   const previous = sessionStorage.getItem('activeBuild')
   if (previous && !params.has('url') && !document.referrer.endsWith('/result')) {
     sessionStorage.removeItem('activeBuild')

@@ -6,7 +6,7 @@ Normie turns a public website URL into an editable project you can preview and d
 
 ## Start on Windows
 
-Install Node.js 22 or newer and double-click `Start.cmd` in a writable project directory. The first launch installs dependencies and local verification tools, then opens [Normie](http://127.0.0.1:4177/). Normie uses Microsoft Edge when Playwright can find its desktop installation. Otherwise, setup downloads Chromium into `work/browsers/`. Keep the terminal open while building.
+Install Node.js 22.13 or newer and double-click `Start.cmd` in a writable project directory. The first launch installs dependencies and local verification tools, then opens [Normie](http://127.0.0.1:4177/). Normie uses Microsoft Edge when Playwright can find its desktop installation. Otherwise, setup downloads Chromium into `work/browsers/`. Keep the terminal open while building.
 
 For manual setup, run the following in PowerShell from the project folder.
 
@@ -18,6 +18,28 @@ npm.cmd ci
 npm.cmd run setup
 npm.cmd start
 ```
+
+## Portfolio studio
+
+Open [Portfolio studio](http://127.0.0.1:4177/studio). Choose a template or enter an authorised public URL, then add a résumé in the same form. Text-based PDFs, DOCX and TXT are read in the browser. Scanned documents need pasted text. Review the text before creating a draft. The server receives text for matching and briefly holds the mapped result in memory. The editor saves drafts on this device. Published fields and images are saved in SQLite. Clearing local browser cookies loses ownership of local links.
+
+The importer measures type, colour, layout, section order and motion. The renderer uses Normie's own components and effects. Interactive ZIP playback is the separate option for preserving original browser scripts. Portfolio editing supports a portrait, two projects, contact links, experience, education, skills and section reordering. Click a preview element to find its field. Only filled fields appear on the site.
+
+Each account gets 10 credits per UTC calendar month. A successful reference import or optional AI match costs one credit, including when combined. Templates, local text matching, edits and publishing are free. The local ZIP builder is a separate single-user tool. The OpenAI checkbox appears when the server has `OPENAI_API_KEY` set in its environment. Optional `OPENAI_MODEL` selects a compatible Responses model. The opt-in request selects lines from a bounded résumé excerpt. Check the content for personal information before sending.
+
+### Self-hosted portfolios
+
+Use one non-root Node process with a persistent data directory, Chromium sandbox support and an HTTPS reverse proxy. Install dependencies with `npm ci`, run `npm run setup`, and install the OS dependencies for Chromium if needed. Run `npm run studio` with these environment variables.
+
+| Variable | Purpose |
+| --- | --- |
+| `NORMIE_STUDIO_ORIGIN` | Required HTTPS editor origin, for example `https://builder.example.org` |
+| `NORMIE_SITES_DOMAIN` | Optional separate domain, for example `example-sites.org`. Configure wildcard DNS and TLS. Otherwise links use the editor origin under `/p/name`. |
+| `NORMIE_DATA_DIR` | Writable persistent directory. Defaults to `work/hosted-studio`. Use SQLite backups. |
+| `NORMIE_STUDIO_PORT` | Loopback port, default 4179 |
+| `NORMIE_CAPTURE_WORKERS` | Concurrent browser limit from 1 to 4, default 1. Start small and measure memory on your server. |
+
+Proxy the editor and wildcard hostnames to the studio listener only. Preserve the requested Host, overwrite X-Real-IP with the actual client IP and allow requests up to 1.5 MB. Keep the local ZIP server on port 4177 private. Isolate the browser process from internal services at the network layer. Hosted accounts use usernames and passwords with no recovery flow. Each account owns one site. Changing its address or unpublishing releases the previous address. The in-memory queue expires on restart. Only public design measurements are shared between users for up to ten minutes.
 
 ## Run a downloaded project
 

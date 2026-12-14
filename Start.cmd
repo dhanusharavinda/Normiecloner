@@ -12,7 +12,7 @@ if not errorlevel 1 (
   start "" http://127.0.0.1:4177/
   exit /b 0
 )
-if not exist "node_modules\yauzl\package.json" (
+if not exist "node_modules\pdfjs-dist\build\pdf.min.mjs" (
   call npm.cmd ci --no-audit --no-fund
   if errorlevel 1 goto fail
 )

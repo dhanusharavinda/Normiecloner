@@ -11,6 +11,8 @@ import http from 'node:http'
 import dns from 'node:dns/promises'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
+import {captureQueue} from './queue.mjs'
+import {createStudio} from './studio.mjs'
 process.chdir(import.meta.dirname)
 process.env.TMP=process.env.TEMP=path.resolve('work')
 fs.mkdirSync('downloads',{recursive:true})
@@ -287,7 +289,7 @@ async function build(j,url,count,interactive){
  try{fs.writeFileSync('work/history/'+name+'.json',JSON.stringify(j))}catch{}
  }finally{if(browser.isConnected())await browser.close()}
 }
-let active=false
+const studio=createStudio({origin,directory:path.resolve('work',port===4177?'studio':'studio-qa')})
 http.createServer(async(req,res)=>{
  const send=(v,t='application/json',code=200)=>{res.writeHead(code,{'Content-Type':t,'Cache-Control':'no-store'});res.end(t==='application/json'?JSON.stringify(v):v)}
  try{
@@ -296,16 +298,19 @@ http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff')
  if(['same-site','cross-site'].includes(req.headers['sec-fetch-site']) && req.headers['sec-fetch-dest']!=='document')return send({},undefined,403)
  const u=new URL(req.url,origin),p=u.pathname
+ if(p==='/studio'||p.startsWith('/studio/')||p.startsWith('/p/'))return await studio(req,res)
  if(publicAsset(p,site,send))return
  if(!homePage(u))res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive')
  if(p==='/local/preview')return await previewAPI(req,u,origin,file=>path.join(rootFor(file),'downloads',file),send)
  if(req.method==='POST'&&p==='/local/build'&&req.headers.origin===origin&&req.headers['x-local']==='1'){
- if(active)return send({error:'Another capture is running.'})
  const url=new URL(u.searchParams.get('url'))
  if(!/^https?:$/.test(url.protocol)||url.port||url.username||url.password)throw Error()
  const id=randomUUID(),j={id,status:'Opening browser',host:url.hostname,started:Date.now(),mode:u.searchParams.get('mode')==='interactive'?'interactive':'static'}
- jobs.set(id,j);active=true
- build(j,url.href,Math.min(5,Number(u.searchParams.get('pages'))||1),u.searchParams.get('mode')==='interactive').catch(e=>j.error=e.message.slice(0,300)).finally(()=>active=false)
+ jobs.set(id,j)
+ captureQueue(()=>build(j,url.href,Math.min(5,Number(u.searchParams.get('pages'))||1),j.mode==='interactive'),
+   position=>{j.status='Queued · '+position})
+   .catch(e=>j.error=e.message.slice(0,300))
+   .finally(()=>setTimeout(()=>jobs.delete(id),3600000).unref())
  return send(j)
  }
  if(p==='/local/status')return send(jobs.get(u.searchParams.get('id'))||{error:'Job expired'})
