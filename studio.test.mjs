@@ -102,23 +102,26 @@ test('monthly allowance counts successful imports once and leaves local editing 
     return design
   })
   const { request, finish } = await account()
-  const failed = await request('import', { url, requestId: randomUUID() })
+  await request('import', { url, text: '   ', requestId: randomUUID() }, 400)
+  assert.equal(attempts, 0)
+  const text = 'Name: Alex Lane\nRole: Product Designer\nSkills: Prototyping'
+  const failed = await request('import', { url, text, requestId: randomUUID() })
   const failure = await finish(failed.id)
   assert.equal(failure.state, 'failed')
   assert.doesNotMatch(failure.message, /private upstream details/)
   assert.equal((await request('me')).remaining, 10)
   for (let i = 1; i <= 10; i++) {
-    const input = { url, requestId: randomUUID() }
+    const input = { url, text, requestId: randomUUID() }
     await request('import', input)
     assert.equal((await finish(input.requestId)).remaining, 10 - i)
     assert.equal((await request('import', input)).remaining, 10 - i)
   }
-  await request('import', { url, requestId: randomUUID() }, 429)
+  await request('import', { url, text, requestId: randomUUID() }, 429)
   const local = await request('import', { text: 'A résumé', requestId: randomUUID() })
   assert.equal((await finish(local.id)).remaining, 0)
   t.mock.timers.tick(86_400_000)
   assert.equal((await request('me')).remaining, 10)
-  const next = await request('import', { url, requestId: randomUUID() })
+  const next = await request('import', { url, text, requestId: randomUUID() })
   assert.equal((await finish(next.id)).remaining, 9)
 })
 

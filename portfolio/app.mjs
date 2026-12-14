@@ -411,7 +411,7 @@ function price() {
   $('clear').hidden = !hasText
   $('cost').textContent =
     (charge ? '1 credit' : 'Free') + ' · ' + (user?.remaining ?? 0) + ' of 10 credits left this month'
-  $('create').disabled = !user || busy || filePending || (charge && !user.remaining)
+  $('create').disabled = !user || !hasText || busy || filePending || (charge && !user.remaining)
   $('publish').disabled = !user || busy || filePending
 }
 function clearText() {
@@ -513,12 +513,7 @@ $('import').onsubmit = async (event) => {
   if (busy || filePending || !user) return
   let url = $('reference').value.trim()
   const text = $('resume').value.trim()
-  if (!url && !text) {
-    tab('content')
-    note()
-    controls.get('name').focus()
-    return
-  }
+  if (!text) return note('Upload a résumé or paste your portfolio details to create a draft.', true)
   if (
     text &&
     Object.values(project.fields).some(Boolean) &&
@@ -661,9 +656,6 @@ async function init() {
   $('brand').href = user.hosted ? '/studio' : '/start'
   $('logout').hidden = !user.hosted
   $('aiRow').hidden = !user.ai
-  $('privacy').textContent = user.hosted
-    ? 'Matching runs on the Normie server by default. Check all details before publishing.'
-    : 'Matching runs locally by default. Check all details before publishing.'
   key = 'normie-studio-v1-' + user.owner
   site = me.site
   const incoming = sessionStorage.getItem('normieReference')

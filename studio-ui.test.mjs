@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { zipSync, strToU8 } from 'fflate'
+import { PNG } from 'pngjs'
 import { launchBrowser } from './browser.mjs'
 import { createStudio } from './studio.mjs'
 import { preset } from './portfolio/model.mjs'
@@ -31,7 +32,8 @@ test('URL and résumé flow through the live editor into a revocable static site
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   await page.goto(origin + '/studio')
-  await page.waitForSelector('#create:enabled')
+  await page.waitForSelector('#resume')
+  assert.equal(await page.locator('#create').isEnabled(), false)
   const lines = ['Ari Moss', 'Web developer', 'Skills: HTML, CSS', 'References', 'Private referee']
   const xml =
     '<w:document xmlns:w="urn:word"><w:body>' +
@@ -77,6 +79,27 @@ test('URL and résumé flow through the live editor into a revocable static site
   assert.equal(await visitor.locator('h1').innerText(), 'I build local tools.')
   assert(await visitor.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await visitor.waitForSelector('canvas')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#share', { state: 'hidden' })
+  const portrait = new PNG({ width: 8, height: 8 })
+  portrait.data.fill(255)
+  await page.getByLabel('Portrait or cover image').setInputFiles({
+    name: 'portrait.png',
+    mimeType: 'image/png',
+    buffer: PNG.sync.write(portrait),
+  })
+  await frame.locator('.hologram img').waitFor()
+  await page.click('#publish')
+  await page.click('#confirm')
+  await page.waitForSelector('#publishForm', { state: 'hidden' })
+  await visitor.reload()
+  const publishedPortrait = visitor.locator('.hologram img')
+  await publishedPortrait.waitFor()
+  assert.ok(await publishedPortrait.evaluate(async (image) => {
+    await image.decode()
+    return image.naturalWidth > 0
+  }))
+  assert.equal(await visitor.locator('canvas').count(), 0)
   page.once('dialog', (dialog) => dialog.accept())
   await page.click('#remove')
   await page.waitForSelector('#share', { state: 'hidden' })

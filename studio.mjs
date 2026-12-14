@@ -166,7 +166,7 @@ export function createStudio({ origin, domain = '', directory, read = readRefere
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     const useAI = Boolean(text && body.useAI === true && process.env.OPENAI_API_KEY?.trim())
     const url = typeof body.url === 'string' ? body.url.trim() : ''
-    if (!url && !text) fail(400, 'Add a reference or résumé first.')
+    if (!text) fail(400, 'Upload a résumé or paste your portfolio details to create a draft.')
     if (url.length > 4096 || text.length > 32000) fail(400, 'Use a shorter résumé or URL.')
     if (typeof body.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(body.requestId))
       fail(400, 'Invalid request ID.')

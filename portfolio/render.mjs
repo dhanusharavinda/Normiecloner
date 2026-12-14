@@ -32,6 +32,14 @@ export function stylesheet(theme) {
   .role{font-size:15px;font-weight:600;display:block;margin-bottom:22px}
   .heroArt{width:100%;max-width:620px;display:block;align-self:center;justify-self:center}
   canvas.heroArt{aspect-ratio:1}
+  .hologram{position:relative;isolation:isolate;aspect-ratio:1;margin:0;display:grid;place-items:center;
+    background:radial-gradient(closest-side,color-mix(in srgb,var(--accent) 26%,transparent),transparent)}
+  .hologram img,.hologram::after{width:80%;height:84%;clip-path:polygon(24% 0,85% 4%,100% 34%,89% 79%,60% 100%,12% 86%,0 40%)}
+  .hologram img{margin:0;object-fit:cover;border-radius:0;filter:saturate(.55) contrast(1.12)}
+  .hologram::before{content:'';position:absolute;inset:10%;border:1px solid var(--accent);border-radius:46% 54% 40% 60%;transform:rotate(-18deg);pointer-events:none;z-index:-1}
+  .hologram::after{content:'';position:absolute;inset:8% 10%;pointer-events:none;mix-blend-mode:screen;
+    background:repeating-linear-gradient(0deg,transparent 0 3px,#3edaff36 4px 5px,transparent 6px),
+      linear-gradient(132deg,#58fbe75c,transparent 40%,#ce8aff67 76%,#7dfaee75)}
   img{display:block;width:100%;border-radius:var(--radius);height:auto;margin-bottom:24px}
   .split .intro:has(.heroArt){display:grid;grid-template-columns:1.15fr 1fr;gap:4vw;align-items:center}
   .stack .heroArt{margin:28px auto 0;max-width:480px}
@@ -56,6 +64,8 @@ export function stylesheet(theme) {
   }
   @media(prefers-reduced-motion:no-preference){
     .reveal section{animation:appear .6s ease-out backwards}
+    .hologram::after{animation:shimmer 7s ease-in-out infinite alternate}
+    @keyframes shimmer{from{opacity:.55}to{opacity:1}}
     .reveal section:nth-child(n+3){animation-delay:.15s}
     @keyframes appear{from{opacity:0;transform:translateY(15px)}}
   }`
@@ -71,8 +81,9 @@ export function markup({ fields: f, theme: t }, preview = false) {
     (preview ? 'Introduce yourself in a sentence or two. Include the kind of work you want to do next.' : '')
   const picture = (key, alt, style = '') =>
     f[key] ? `<img class="${style}" alt="${alt}" src="${escape(f[key])}">` : ''
+  const portrait = picture('portrait', name, t.motion === 'webgl' ? '' : 'heroArt')
   const art =
-    picture('portrait', name, 'heroArt') ||
+    (portrait && t.motion === 'webgl' ? '<figure class="heroArt hologram">' + portrait + '</figure>' : portrait) ||
     (['webgl', 'ambient'].includes(t.motion)
       ? `<canvas class="heroArt" aria-hidden="true" width="640" height="640" data-mode="${t.motion}" data-color="${t.accent}"></canvas>`
       : '')

@@ -42,26 +42,26 @@
               <p class="hint">Use a public page you can reuse. We match its layout, colours and motion.</p>
               <label for="template">Or choose a template</label>
               <select id="template"></select>
-              <label for="file">Résumé</label>
+              <label for="file">Your details (required)</label>
               <label class="upload" for="file">
                 <strong id="fileName">Choose or drop a file</strong>
                 <span>PDF, DOCX or TXT · Up to 5 MB</span>
                 <input type="file" id="file" accept=".txt,.pdf,.docx" />
               </label>
-              <label for="resume">Or paste résumé text</label>
+              <label for="resume">Or paste résumé text or a short profile</label>
               <textarea
                 id="resume"
-                placeholder="Name, role, skills, projects…"
+                placeholder="Name, target role, skills, projects and relevant links…"
                 rows="4"
                 maxlength="32000"
                 autocomplete="off"
               ></textarea>
               <button type="button" class="quiet" id="clear" hidden>Clear résumé</button>
               <label id="aiRow" class="check" hidden
-                ><input type="checkbox" id="useAI" />Send résumé text to OpenAI to help match fields</label
+                ><input type="checkbox" id="useAI" />Use OpenAI to match résumé excerpts to portfolio fields. OpenAI may keep excerpts in abuse monitoring logs for up to 30 days by default.</label
               >
               <p class="hint" id="privacy">
-                Local matching is on. Review all personal details before publishing.
+                Your résumé file stays in your browser. Normie processes the text temporarily to make your draft. Your draft is saved on this device. When you publish, Normie stores and displays the portfolio details and images you approved.
               </p>
               <button id="create" class="primary" disabled>Create draft</button>
               <p id="cost"></p>
@@ -120,10 +120,10 @@
                 <option value="none">Still</option>
                 <option value="reveal">Fade in</option>
                 <option value="ambient">Flowing lines</option>
-                <option value="webgl">WebGL ribbon</option>
+                <option value="webgl">Holographic portrait or 3D ribbon</option>
               </select></label
             >
-            <p class="hint">A portrait replaces the animated artwork.</p>
+            <p class="hint">Add your own portrait to use the holographic effect.</p>
             <h3>Section order</h3>
             <div id="order"></div>
           </div>
