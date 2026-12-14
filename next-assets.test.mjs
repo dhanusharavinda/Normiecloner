@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {chromium} from 'playwright-core'
+import {launchBrowser} from './browser.mjs'
 import {archive,reservedPath} from './archive.mjs'
 import {settle} from './ready.mjs'
 
@@ -47,7 +47,7 @@ test('extensionless webfonts get stable local URLs and working stylesheet refere
  assert(assets.get('public'+m.localized.find(x=>x.path.endsWith('.css')).path).includes(local.path))
 })
 test('readiness detects a loading overlay and waits through its dismissal',async()=>{
- const b=await chromium.launch({channel:'msedge'})
+ const b=await launchBrowser()
  try{
   const p=await b.newPage()
   await p.setContent('<html data-loading><body><div class="site-preloader" style="position:fixed;inset:0"></div></body></html>')
@@ -85,7 +85,7 @@ test('component replay includes only exact captured page GET requests, excluding
  assert(files.has('public'+result.pageRecords[0].file))
 })
 test('gallery visits only indexed media buttons and skips forms, purchases and links',async()=>{
- const b=await chromium.launch({channel:'msedge'})
+ const b=await launchBrowser()
  try{
   const p=await b.newPage()
   await p.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<div><button type="button" data-index="a" data-model="a.glb" class="is-active">One</button><button type="button" data-index="b" data-model="b.glb">Two</button><button type="button" data-index="c" data-card="c.jpg">Buy</button></div><form><button type="button" data-index="a" data-showcase="a.jpg">Form</button><button type="button" data-index="b" data-showcase="b.jpg">Skip</button></form><a href="/shop">More</a>'}))

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { needsChromiumInstall } from './browser.mjs'
 
 const work = join(import.meta.dirname, 'work')
 const runtime = join(work, 'quality-runtime')
@@ -26,21 +27,37 @@ if (
 ) {
   const args = ['ci', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline']
   const windows = process.platform === 'win32'
+  const env = {
+    ...process.env,
+    TEMP: work,
+    TMP: work,
+    TMPDIR: work,
+    NEXT_TELEMETRY_DISABLED: '1',
+    npm_config_cache: process.env.npm_config_cache || join(work, 'npm-cache'),
+  }
+  // npm exposes its allowlist through the lifecycle environment, where a nested project install rejects it.
+  // This install already disables all lifecycle scripts with --ignore-scripts.
+  for (const name of Object.keys(env)) {
+    if (name.toLowerCase() === 'npm_config_allow_scripts') delete env[name]
+  }
   const result = spawnSync(windows ? 'cmd.exe' : 'npm', windows ? ['/d', '/c', 'npm.cmd', ...args] : args, {
     cwd: runtime,
     stdio: 'inherit',
     windowsHide: true,
-    env: {
-      ...process.env,
-      TEMP: work,
-      TMP: work,
-      TMPDIR: work,
-      NEXT_TELEMETRY_DISABLED: '1',
-      npm_config_cache: process.env.npm_config_cache || join(work, 'npm-cache'),
-    },
+    env,
   })
   if (result.error) throw result.error
   if (result.status !== 0) process.exit(result.status || 1)
   writeFileSync(marker, lock)
+}
+if (needsChromiumInstall) {
+  const cli = join(import.meta.dirname, 'node_modules', 'playwright-core', 'cli.js')
+  const result = spawnSync(process.execPath, [cli, 'install', 'chromium', '--no-shell'], {
+    stdio: 'inherit',
+    windowsHide: true,
+    env: { ...process.env, TEMP: work, TMP: work, TMPDIR: work },
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) process.exit(result.status || 1)
 }
 console.log('Normie verification tools are ready.')

@@ -6,7 +6,7 @@ Normie turns a public website URL into an editable project you can preview and d
 
 ## Start on Windows
 
-Install Node.js 22 or newer and Microsoft Edge. Double-click `Start.cmd` in a writable project directory. The first launch installs dependencies and the local verification tools, then opens [Normie](http://127.0.0.1:4177/). Keep the terminal open while building.
+Install Node.js 22 or newer and double-click `Start.cmd` in a writable project directory. The first launch installs dependencies and local verification tools, then opens [Normie](http://127.0.0.1:4177/). Normie uses Microsoft Edge when Playwright can find its desktop installation. Otherwise, setup downloads Chromium into `work/browsers/`. Keep the terminal open while building.
 
 For manual setup, run the following in PowerShell from the project folder.
 
@@ -28,7 +28,7 @@ Use trusted public sites you have permission to copy. Captures can include execu
 ## Development
 
 - Run `npm test` after setup for the capture, asset and verification tests.
-- With Normie running, use `node quality-ui-test.mjs` to test desktop and phone layouts in Edge. When reports exist the test also opens recent comparisons.
+- With Normie running, use `node quality-ui-test.mjs` to test desktop and phone layouts. When reports exist the test also opens recent comparisons.
 - Keep the server on loopback. It is a local tool for a single user.
 - New ZIPs go in `downloads/`. Reports, temporary builds and the verifier are in `work/`. Git ignores both directories and the optional local configuration.
 - To include an earlier installation's downloads, set `previousBuilds` in `normie.local.json` to its absolute project directory. Leave the original directory in place.

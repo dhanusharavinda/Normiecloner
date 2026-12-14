@@ -4,7 +4,7 @@ import {gallery} from './media-gallery.mjs'
 import {sample,settle,tagCanvas} from './motion.mjs'
 import {archive,localPath} from './archive.mjs'
 import {emit} from './emit.mjs'
-import {chromium,devices} from 'playwright-core'
+import {launchBrowser,devices} from './browser.mjs'
 import {zipSync,strToU8} from 'fflate'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -44,7 +44,7 @@ function history(){
 }
 async function build(j,url,count,interactive){
  const bundle=interactive?archive():null
- const browser=await chromium.launch({channel:'msedge',args:['--disable-quic','--disable-background-networking']})
+ const browser=await launchBrowser({args:['--disable-quic','--disable-background-networking']})
  try{
  const ctx=await browser.newContext({serviceWorkers:'block',acceptDownloads:false})
  await ctx.addInitScript(()=>{
@@ -303,7 +303,7 @@ http.createServer(async(req,res)=>{
  if(active)return send({error:'Another capture is running.'})
  const url=new URL(u.searchParams.get('url'))
  if(!/^https?:$/.test(url.protocol)||url.port||url.username||url.password)throw Error()
- const id=randomUUID(),j={id,status:'Opening Edge',host:url.hostname,started:Date.now(),mode:u.searchParams.get('mode')==='interactive'?'interactive':'static'}
+ const id=randomUUID(),j={id,status:'Opening browser',host:url.hostname,started:Date.now(),mode:u.searchParams.get('mode')==='interactive'?'interactive':'static'}
  jobs.set(id,j);active=true
  build(j,url.href,Math.min(5,Number(u.searchParams.get('pages'))||1),u.searchParams.get('mode')==='interactive').catch(e=>j.error=e.message.slice(0,300)).finally(()=>active=false)
  return send(j)

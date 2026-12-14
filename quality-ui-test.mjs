@@ -1,10 +1,10 @@
-import { chromium } from 'playwright-core'
+import { launchBrowser } from './browser.mjs'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 
 process.env.TMP = process.env.TEMP = path.resolve('work')
 const url = 'http://127.0.0.1:' + (process.argv[2] || 4177)
-const browser = await chromium.launch({ channel: 'msedge' })
+const browser = await launchBrowser()
 try {
   const history = await (await fetch(url + '/local/history')).json()
   const recent = history.filter((item) => item.quality).slice(0, 4)

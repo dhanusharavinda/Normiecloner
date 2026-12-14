@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {PNG} from 'pngjs'
-import {chromium} from 'playwright-core'
+import {launchBrowser} from './browser.mjs'
 import {difference} from './motion.mjs'
 import {localize} from './quality-repair.mjs'
 import {verify} from './quality.mjs'
@@ -37,7 +37,7 @@ test('compile error retries once, permanent failure prevents packaging',async()=
  assert.equal(failures,2)
 })
 test('missing media recovery re-checks the project, refusing unseen URLs',async()=>{
- const b=await chromium.launch({channel:'msedge'})
+ const b=await launchBrowser()
  try{
  const data=context(),calls=[]
  data.ctx=await b.newContext({serviceWorkers:'block'})
@@ -61,7 +61,7 @@ test('missing media recovery re-checks the project, refusing unseen URLs',async(
  }finally{await b.close()}
 })
 test('partial media and bundle-declared variants are recovered only in known media trees',async()=>{
- const b=await chromium.launch({channel:'msedge'})
+ const b=await launchBrowser()
  try{
   const data=context(),calls=[],base='/media/gallery/video/scene/'
   data.ctx=await b.newContext({serviceWorkers:'block'})
