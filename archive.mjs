@@ -1,5 +1,6 @@
 import {pageData} from './page-data.mjs'
 import {remoteFiles,sceneAsset} from './remote-files.mjs'
+import {embeddedURLs,linkBundles,linkPage} from './playback-assets.mjs'
 import {createHash} from 'node:crypto'
 export function localPath(raw,origin){
  const u=new URL(raw)
@@ -63,6 +64,8 @@ function dependencies(path, data, pageURL, target) {
   return
  }
  const code = data.toString('utf8')
+ embeddedURLs(code, null, !/\.css$/i.test(path), value => add(value))
+ if (/\.css$/i.test(path)) return
  if (path.startsWith(isolated + '/_next/static/')) {
   for (const match of code.matchAll(/["'](?:\/_next\/)?(static\/chunks\/[\w.~/-]{1,204}\.(?:js|css))["']/g)) {
    add('/_next/' + match[1])
@@ -167,6 +170,12 @@ export function archive(){
   const styles=new Map()
   const localized=remote.install(docs,add,issues,styles)
   const pageRecords=components.install(docs,add,styles)
+  const hashes=linkBundles(entries,aliases,docs)
+  for(const d of docs){
+   const html=d.bytes.toString('utf8')
+   const linked=linkPage(html,d.origin+d.path,path=>entries.has(path)||aliases.has(path),hashes)
+   if(linked.html!==html)d.bytes=Buffer.from(linked.html)
+  }
   const decoder=[...entries.keys()].some(k=>k.endsWith('/basis_transcoder.wasm'))
   if(decoder){
    put('public/__capture/worker-init.js',"(() => {\n const Native = window.Worker\n if(!Native)return\n const DecoderCode=new WeakSet()\n const BaseBlob=window.Blob\n window.Blob=class extends BaseBlob{\n  constructor(parts,opts){super(parts,opts);if(Array.isArray(parts)&&parts.some(p=>typeof p===\"string\"&&p.includes(\"createNamedFunction\")&&/basis/i.test(p)))DecoderCode.add(this)}\n }\n const blobs=new Set()\n const create=URL.createObjectURL.bind(URL)\n const revoke=URL.revokeObjectURL.bind(URL)\n URL.createObjectURL=function(object){\n  const url=create(object)\n  if(DecoderCode.has(object))blobs.add(url)\n  return url\n }\n URL.revokeObjectURL=function(url){blobs.delete(url);return revoke(url)}\n window.Worker=class extends Native{\n  constructor(url,options){\n   const local=blobs.has(String(url))&&options?.type!=='module'\n   super(local?'/__capture/classic-worker.js#'+encodeURIComponent(url):url,options)\n  }\n }\n})()\r\n")
@@ -227,7 +236,7 @@ export function archive(){
    }
   }
   for(const h of hosts)issues.add('External resource blocked: '+h)
-  const manifest={pageRecords,assetRoutes:Object.fromEntries(aliases),localized,mediaOrigins:[...mediaHosts],mode:'interactive',routes,issues:[...issues],files:[...entries].map(([file,bytes])=>({file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}))}
+  const manifest={pageRecords,assetRoutes:Object.fromEntries(aliases),linkedAssets:true,localized,mediaOrigins:[...mediaHosts],mode:'interactive',routes,issues:[...issues],files:[...entries].map(([file,bytes])=>({file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}))}
   put('capture.json',JSON.stringify(manifest,null,2))
   put('TOUR.md','# Interactive capture\n\nRun npm install, then npm run dev. Visit http://127.0.0.1:3000/. Use npm run build then npm start for production preview.\n\n'+docs.map((p,i)=>'- '+p.origin+p.path+' → '+(i?'/page-'+(i+1):'/')+' · React snapshot at /snapshot'+(i?'-'+(i+1):'')).join('\n')+'\n\nThe main routes serve captured HTML and same-origin browser files from public. These are compiled assets. Their scripts execute in the browser. Only open trusted captures in an isolated profile. External APIs, forms, embedded frames, service workers, and unobserved assets may not work. '+(mediaHosts.size?'For trusted captures only, npm run dev:media or npm run start:media permits images and video over the internet from '+[...mediaHosts].join(', ')+'. This shares your IP address with those hosts.':'')+' See capture.json for the recorded resources. Use only where authorized.\n\nEdit JSX in components and pages/snapshot*.jsx to change the separate React version. These edits do not change interactive playback. npm run check compares initial viewports with the reference captures. Set PREVIEW_URL if needed. An exit status of 1 means a review is needed. Read comparison.json for layout, blocked services, browser errors and pixel differences. Animations can change frame by frame.')
   return manifest
@@ -276,7 +285,7 @@ export function archive(){
   // Up to three layers, e.g. a deferred module, its glTF, then its textures.
   for (let depth = 0; depth < 3 && requested.size < 100; depth++) {
    for (const [path, data] of entries) {
-    if (scanned.has(path) || !/\.(?:m?js|gltf)$/i.test(path)) continue
+    if (scanned.has(path) || !/\.(?:m?js|css|gltf)$/i.test(path)) continue
     if (data.length > 5000000 || data.length > scanBudget) continue
     scanned.add(path)
     scanBudget -= data.length

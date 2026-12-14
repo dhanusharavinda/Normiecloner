@@ -156,6 +156,42 @@ main:has(#complete:not([hidden])) {
   overflow: hidden;
   background: radial-gradient(var(--line) 0.95px, transparent 1px) center/13px 13px var(--faint);
 }
+#playbackWarning {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  background: var(--soft);
+}
+#playbackWarning strong {
+  color: var(--warning);
+}
+#playbackWarning .studio-group {
+  flex-wrap: wrap;
+}
+#toggleReference {
+  padding: 8px 12px;
+  min-height: 36px;
+}
+#rebuild {
+  padding: 8px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#referenceImage {
+  display: block;
+  width: 100%;
+  max-height: var(--stage);
+  object-fit: contain;
+}
+#stage:has(#referenceImage:not([hidden])) {
+  height: auto;
+}
+#studio:fullscreen:has(#playbackWarning:not([hidden])) {
+  overflow: auto;
+}
 #viewport {
   transform-origin: top center;
   position: absolute;
@@ -280,6 +316,10 @@ main:has(#complete:not([hidden])) {
   }
   #studio {
     --stage: clamp(360px, 61svh, 720px);
+  }
+  #playbackWarning {
+    padding: 12px;
+    font-size: 13px;
   }
   #studio:fullscreen {
     --stage: calc(100dvh - 168px);

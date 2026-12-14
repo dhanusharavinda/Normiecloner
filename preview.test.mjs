@@ -32,6 +32,25 @@ async function project(t, files) {
   return { call, s }
 }
 const local = { 'Sec-Fetch-Site': 'same-origin' }
+test('older JS-only archives relink saved entry scripts in memory without changing the saved source', async (t) => {
+  const html = '<script type="module" src="https://portfolio.example/site.js"></script><body></body>'
+  const name = 'public/__capture/page-1.html'
+  const { s, call } = await project(t, {
+    [name]: html,
+    'public/site.js': 'document.body.textContent = "Ready"',
+    'TOUR.md': '- https://portfolio.example/ → / · React snapshot at /snapshot',
+  })
+  assert.equal(s.repaired, true)
+  const live = await fetch(s.base + '/?preview=' + s.key, { headers: { 'Sec-Fetch-Dest': 'iframe' } })
+  const expected = html.replace('https://portfolio.example', '')
+  assert.equal(live.headers.get('content-length'), String(Buffer.byteLength(expected)))
+  assert.equal(await live.text(), expected)
+  assert.match(live.headers.get('content-security-policy'), /connect-src 'self' blob: data:;/)
+  const piece = await fetch(s.base, { headers: { ...local, Range: 'bytes=14-39' } })
+  assert.equal(piece.status, 206)
+  assert.equal(await piece.text(), expected.slice(14, 40))
+  assert.equal((await call('code', { key: s.key, name })).value.text, html)
+})
 test('interactive playback honors page aliases, media ranges, isolation and cleanup', async (t) => {
   const { s, call } = await project(t, {
     'public/__capture/page-1.html': 'Hello',

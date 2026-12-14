@@ -15,20 +15,25 @@ export function difference(a,b){
 export {settle} from './ready.mjs'
 export async function state(page){
  return page.evaluate(()=>{
+  const tracker = window[Symbol.for('normie.canvasStats')]
   const all=[...document.querySelectorAll('body *')],nodes=[],canvases=[]
   for(const [i,e] of all.slice(0,4500).entries()){
    const r=e.getBoundingClientRect()
    if(!r.width||!r.height||r.top>=innerHeight||r.bottom<=0||r.left>=innerWidth||r.right<=0)continue
    const s=getComputedStyle(e)
    const id=e.localName+(e.id?'#'+e.id:'.'+[...e.classList].slice(0,2).join('.')).slice(0,76)
-   if(e.localName==='canvas')canvases.push({id,x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),buffer:[e.width,e.height],kind:e.__qaType||'canvas'})
+   if(e.localName==='canvas'&&e.checkVisibility({opacityProperty:true,visibilityProperty:true})){
+    canvases.push({id,x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),buffer:[e.width,e.height],kind:tracker?.kind(e)||'canvas'})
+   }
    if(nodes.length<120&&(s.transform!=='none'||s.opacity!=='1'||s.transitionDuration!=='0s'||s.animationName!=='none'||s.clipPath!=='none'||e.matches('a,button,h1,h2,canvas,video,[role=button]')))
     nodes.push({id,i,x:Math.round(r.x),y:Math.round(r.y),opacity:s.opacity,transform:s.transform.slice(0,140),clip:s.clipPath.slice(0,100),color:s.color,background:s.backgroundColor,animation:s.animationName.slice(0,80)})
   }
+  if(tracker)canvases.push(...tracker.shadow())
+  const content=document.body.innerText.trim().length
   return {y:Math.round(scrollY),height:document.documentElement.scrollHeight,nodes,canvases,animations:document.getAnimations().length,
    video:[...document.querySelectorAll('video')].slice(0,8).map(v=>({time:+v.currentTime.toFixed(2),playing:!v.paused,ready:v.readyState})),
    broken:[...document.images].filter(e=>e.currentSrc&&e.complete&&!e.naturalWidth).slice(0,12).map(e=>{try{return new URL(e.currentSrc).pathname.slice(-120)}catch{return 'image'}}),
-   content:document.body.innerText.trim().length,blank:!document.body.innerText.trim()&&!document.querySelector('canvas,svg,video,img')}
+   content,blank:!content&&!canvases.length&&!document.querySelector('svg,video,img')}
  })
 }
 export async function sample(page,save,recipe){
@@ -96,10 +101,55 @@ export async function sample(page,save,recipe){
  return track
 }
 export function tagCanvas(){
- const get=HTMLCanvasElement.prototype.getContext
- HTMLCanvasElement.prototype.getContext=function(type,...args){
-  const result=get.call(this,type,...args)
-  if(result)this.__qaType=String(type)
+ const key = Symbol.for('normie.canvasStats')
+ if (window[key]) return
+ const contexts = new WeakMap()
+ const refs = []
+ // Renderers can create their context before appending the canvas to a closed
+ // shadow root. Keep bounded weak references and only expose numeric metrics.
+ function track(canvas, kind) {
+  if (contexts.has(canvas)) return
+  contexts.set(canvas, kind)
+  if (refs.length < 128) {
+   refs.push(new WeakRef(canvas))
+  } else {
+   const slot = refs.findIndex(ref => !ref.deref()?.isConnected)
+   if (slot !== -1) refs[slot] = new WeakRef(canvas)
+  }
+ }
+ function shadow() {
+  const visible = []
+  for (const ref of refs) {
+   const canvas = ref.deref()
+   if (!canvas?.isConnected || canvas.ownerDocument !== document || canvas.getRootNode() === document) continue
+   if (!canvas.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
+   const rect = canvas.getBoundingClientRect()
+   if (!rect.width || !rect.height || rect.top >= innerHeight || rect.bottom <= 0 ||
+       rect.left >= innerWidth || rect.right <= 0) continue
+   visible.push({
+    id: 'canvas',
+    kind: contexts.get(canvas),
+    x: Math.round(rect.x), y: Math.round(rect.y),
+    w: Math.round(rect.width), h: Math.round(rect.height),
+    buffer: [canvas.width,canvas.height],
+   })
+  }
+  return visible
+ }
+ Object.defineProperty(window, key, {value: Object.freeze({kind: canvas => contexts.get(canvas), shadow})})
+ const proto = HTMLCanvasElement.prototype
+ const get = proto.getContext
+ proto.getContext = function(type,...args) {
+  const result = get.call(this,type,...args)
+  if (result) track(this,String(type))
   return result
+ }
+ const transfer = proto.transferControlToOffscreen
+ if (transfer) {
+  proto.transferControlToOffscreen = function(...args) {
+   const result = transfer.apply(this,args)
+   track(this,'offscreen')
+   return result
+  }
  }
 }

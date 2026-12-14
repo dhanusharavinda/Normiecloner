@@ -19,6 +19,24 @@ export async function settle(page,delay=8500){
   const start=performance.now()
   let loading=blocked(),didWait=loading
   while(loading&&performance.now()-start<22000){await sleep(240);loading=blocked()}
+  // A scene can stream its meshes and textures behind a canvas-only loader.
+  // Give both the source and local copy the same time for decoding and the
+  // entrance animation, measured from the last scene resource, not navigation.
+  const sceneEnd=()=>{
+   let last=0
+   for(const resource of performance.getEntriesByType('resource')){
+    if(/\.(?:glb|gltf|drc|basis|ktx2?|dds|hdr|exr|glsl|vert|frag|wgsl)(?:[?#]|$)/i.test(resource.name))
+     last=Math.max(last,resource.responseEnd)
+   }
+   return last
+  }
+  const deadline=Math.min(start+22000,performance.now()+10500)
+  let end=sceneEnd()
+  while(end&&performance.now()<deadline&&performance.now()-end<6500){
+   await sleep(280)
+   end=sceneEnd()
+  }
+  if(end)loading=blocked()
   await Promise.race([document.fonts.ready,sleep(3200)])
   if(!loading&&(didWait||document.querySelector('script[src*="/_next/static/"]'))){
    // Allow the entrance animation and scroll-dependent layout to reach their resting state.

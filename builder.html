@@ -107,7 +107,16 @@
 <button id="refresh" aria-label="Restart preview" title="Restart preview"><svg><use href="#refreshIcon"/></svg></button>
 </div>
 </div>
+<div id="playbackWarning" hidden>
+<div><strong id="playbackTitle"></strong><p id="referenceInfo"></p></div>
+<div class="studio-group">
+<button id="toggleReference" class="primary">Try playback</button>
+<button id="compareReference">Compare frames</button>
+<a id="rebuild" hidden>Rebuild</a>
+</div>
+</div>
 <div id="stage">
+<img id="referenceImage" hidden alt="Saved screenshot of the original site">
 <div id="viewport" hidden></div>
 <div id="curtain">
 <img id="posterImage" hidden alt="">

@@ -36,6 +36,17 @@ export async function emit(p,i,pages,put){
  }).join('')
  return open+'>'+content+'</'+tag+'>'
  }
+ // The interactive route runs the actual scene. A script-free React tree
+ // cannot reproduce a canvas hidden inside an otherwise empty web component.
+ if(p.sceneOnly){
+  const scene='/__capture/scene-'+(i+1)+'-'
+  p.body.children.push({tag:'picture',attrs:{},children:[
+   {tag:'source',attrs:{media:'(max-width: 706px)',srcset:scene+'390.png'},children:[]},
+   {tag:'source',attrs:{media:'(max-width: 1231px)',srcset:scene+'1024.png'},children:[]},
+   {tag:'img',attrs:{src:scene+'1440.png',alt:'Still image of '+(p.title||'the captured scene'),
+    style:{position:'fixed',inset:0,width:'100%',height:'100%',objectFit:'cover'}},children:[]}
+  ]})
+ }
  const root=render({...p.body,tag:'div'},true)
  p.sections=parts
  const save=async(file,src)=>put(file,await format(src,{parser:'babel',semi:false,printWidth:105}))

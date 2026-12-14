@@ -11,6 +11,22 @@ function startStudio(item, fresh) {
     closed = false
   let device = matchMedia('(max-width: 600px)').matches ? 390 : 1440
   const frames = item.quality?.frames || []
+  const warnings = new Set(item.quality?.warnings)
+  const referenceImage = $('referenceImage')
+  const pageFrames = () => frames.filter((f) => f.group === Math.max(1, $('pagePicker').selectedIndex + 1))
+  function blankPlayback() {
+    const samples = pageFrames()
+    if (!samples.length) return false
+    const issue = 'Page ' + samples[0].group + ' playback appeared blank in every sampled view.'
+    return item.quality?.errors?.includes(issue) ||
+      samples.every((f) => warnings.has('No visible content detected at ' + f.name))
+  }
+  function referenceFrame() {
+    const samples = pageFrames()
+    // Motion captures are taken after the entrance animation on many WebGL sites.
+    const preferred = device === 1440 ? ['entered', 'idle', '1440'] : [device === 390 ? '390' : '1024', 'idle']
+    return preferred.map((label) => samples.find((f) => f.name.endsWith('-' + label))).find(Boolean) || samples[0]
+  }
   if (item.mode === 'static')
     $('previewInfo').textContent = 'Open the saved React layout with scripts disabled.'
   const imageURL = (kind, name) =>
@@ -41,6 +57,50 @@ function startStudio(item, fresh) {
     if (e.persisted) location.reload()
   })
   const state = (text) => ($('previewState').textContent = text)
+  function playbackNotice(showingOriginal) {
+    const repaired = session?.repaired
+    $('playbackWarning').hidden = !blankPlayback() && !repaired
+    $('playbackTitle').textContent = repaired
+      ? 'Saved scripts relinked for this preview'
+      : 'Playback was blank during verification'
+    $('referenceInfo').textContent = showingOriginal
+      ? 'Showing a saved screenshot of the original site.'
+      : repaired
+        ? 'Rebuild to update the ZIP and quality report.'
+        : 'Trying the saved build. You can switch back to the original screenshot.'
+    $('toggleReference').textContent = showingOriginal ? 'Try playback' : 'Show original'
+    $('toggleReference').hidden = $('compareReference').hidden = !pageFrames().length
+  }
+  function showReference() {
+    clearTimeout(loading)
+    frame?.remove()
+    frame = null
+    viewport.hidden = true
+    $('curtain').hidden = true
+    playbackNotice(true)
+    state('Original site · Saved screenshot')
+    referenceImage.hidden = false
+    referenceImage.src = imageURL('reference', referenceFrame().name)
+    fit()
+  }
+  referenceImage.onload = fit
+  referenceImage.onerror = () => {
+    if (referenceImage.hidden) return
+    referenceImage.hidden = true
+    $('playbackWarning').hidden = true
+    problem(Error('The saved screenshot is missing. Try opening the project directly.'))
+  }
+  $('toggleReference').onclick = () => (referenceImage.hidden ? showReference() : launch())
+  $('compareReference').onclick = () => {
+    $('comparisonPicker').value = referenceFrame().name
+    select('compare')
+    $('comparisonPicker').focus()
+  }
+  if (/^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/i.test(item.host) && !/\.(local|internal|localhost)$/i.test(item.host)) {
+    $('rebuild').href = '/start?' + new URLSearchParams({ url: 'https://' + item.host + '/' })
+    $('rebuild').textContent = 'Rebuild from homepage'
+    $('rebuild').hidden = false
+  }
   function curtain(title, info, button) {
     clearTimeout(loading)
     viewport.hidden = true
@@ -89,12 +149,18 @@ function startStudio(item, fresh) {
       frame?.remove()
       frame = null
       session = null
-      problem(e)
+      if (referenceImage.hidden) problem(e)
     }
   }
   document.addEventListener('visibilitychange', ping)
   function fit() {
     if (stage.clientWidth === 0) return
+    if (!referenceImage.hidden) {
+      $('frameWidth').textContent = referenceImage.naturalWidth
+        ? referenceImage.naturalWidth + ' × ' + referenceImage.naturalHeight
+        : ''
+      return
+    }
     const scale = Math.min(1, stage.clientWidth / device)
     const height = Math.round(stage.clientHeight / scale)
     $('frameWidth').textContent = device + ' × ' + height
@@ -107,15 +173,20 @@ function startStudio(item, fresh) {
     device = width
     for (const button of $('devices').children)
       button.setAttribute('aria-pressed', Number(button.dataset.width) === width)
-    fit()
+    if (referenceImage.hidden) fit()
+    else showReference()
   }
   for (const button of $('devices').children) button.onclick = () => resize(Number(button.dataset.width))
   resize(device)
   async function launch() {
     try {
+      referenceImage.hidden = true
       state('Opening preview…')
       curtain('Preparing your preview', 'Reading the saved project on this device.')
       const data = await connect()
+      if (closed) return
+      referenceImage.hidden = true
+      playbackNotice(false)
       if (!data.pages.length) {
         state('Older export')
         curtain(
@@ -137,7 +208,9 @@ function startStudio(item, fresh) {
       frame.onload = () => {
         if (frame !== current) return
         clearTimeout(loading)
-        state(data.interactive ? 'Interactive preview · Local files' : 'Rendered React layout · Scripts off')
+        if (data.repaired) state('Local preview · Saved scripts relinked')
+        else if (blankPlayback()) state('Saved build · Verification found no visible content')
+        else state(data.interactive ? 'Interactive preview · Local files' : 'Rendered React layout · Scripts off')
       }
       frame.src = data.base + path + '?preview=' + encodeURIComponent(data.key)
       viewport.hidden = false
@@ -149,7 +222,8 @@ function startStudio(item, fresh) {
       problem(e)
     }
   }
-  $('launch').onclick = $('refresh').onclick = $('pagePicker').onchange = launch
+  $('launch').onclick = $('refresh').onclick = launch
+  $('pagePicker').onchange = () => (blankPlayback() && !session?.repaired ? showReference() : launch())
   let readId = 0
   async function readCode() {
     const request = ++readId
@@ -220,7 +294,7 @@ function startStudio(item, fresh) {
   )
   $('comparisonPicker').onchange = showPair
   const poster = frames.find((v) => v.name === 'page-1-' + device) || frames[0]
-  if (poster) {
+  if (poster && !blankPlayback()) {
     $('posterImage').src = imageURL('quality', poster.name)
     $('posterImage').hidden = false
     $('posterImage').onerror = () => ($('posterImage').hidden = true)
@@ -261,5 +335,24 @@ function startStudio(item, fresh) {
     fit()
   })
   state('Saved on this device')
-  if (fresh) launch()
+  if (blankPlayback()) {
+    document.querySelector('.ready .title').textContent = 'Playback needs review'
+    document.querySelector('.qgrid span').textContent = 'Compilation'
+    // A newer preview server may be able to relink scripts from an older ZIP.
+    // Checking the manifest is safe. Run saved scripts only after opening the preview.
+    connect()
+      .then((data) => {
+        if (closed) return
+        if (!data.repaired) {
+          resize(1440)
+          showReference()
+        } else {
+          playbackNotice(false)
+          if (fresh) launch()
+        }
+      })
+      .catch(() => {
+        if (!closed) showReference()
+      })
+  } else if (fresh) launch()
 }

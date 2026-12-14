@@ -31,6 +31,10 @@ function rootFor(file){
  if(!root)throw new Error('Missing project')
  return root
 }
+function pageOrigin(page, fallback){
+ const current=page.url()
+ return new URL(/^https?:\/\//i.test(current)?current:fallback).origin
+}
 function history(){
  const unique=new Map()
  for(const root of roots){
@@ -81,7 +85,7 @@ async function build(j,url,count,interactive){
  let bytes=0
  for(let i=0;i<queue.length;i++){
  const page=await ctx.newPage(),pending=[],frames=[]
- if(bundle)page.on('response',res=>pending.push(bundle.observe(res,new URL(queue[i]).origin).catch(()=>{})))
+ if(bundle)page.on('response',res=>pending.push(bundle.observe(res,pageOrigin(page,queue[i])).catch(()=>{})))
  j.page=i+1;j.total=queue.length; j.status='Opening page'
  page.on('response',res=>pending.push((async()=>{
  const u=res.url(),mime=res.headers()['content-type']||''
@@ -159,7 +163,7 @@ async function build(j,url,count,interactive){
    await mobile.route('**/*',guard)
    await mobile.routeWebSocket('**/*',w=>w.close())
    const phone=await mobile.newPage()
-   phone.on('response',res=>pending.push(bundle.observe(res,new URL(queue[i]).origin).catch(()=>{})))
+   phone.on('response',res=>pending.push(bundle.observe(res,pageOrigin(phone,queue[i])).catch(()=>{})))
    await phone.goto(queue[i],{waitUntil:'domcontentloaded',timeout:25000})
    await settle(phone,7600)
    await phone.evaluate(()=>{document.querySelectorAll('img').forEach(x=>x.loading='eager');window.scrollTo(0,document.documentElement.scrollHeight)})
@@ -210,11 +214,21 @@ async function build(j,url,count,interactive){
  }
  document.querySelectorAll('canvas').forEach((c,k)=>c.dataset.previewFrame=c.__frameId||0)
  const body=tree(document.body)
- return {links,styles,title:document.title,body,htmlClass:document.documentElement.className,lang:document.documentElement.lang,url:location.href}
+ const sceneOnly=!document.body.innerText.trim()&&!document.querySelector('body :is(canvas,img,video,svg,button,input,a[href])')&&
+  window[Symbol.for('normie.canvasStats')]?.shadow().some(c=>c.w>=innerWidth*.7&&c.h>=innerHeight*.7)
+ return {links,styles,title:document.title,body,sceneOnly,htmlClass:document.documentElement.className,lang:document.documentElement.lang,url:location.href}
 
 
  },Object.fromEntries([...assets].map(([k,v])=>[k,v.name])))
  result.styles.push(frames.join('\n'))
+ if(result.sceneOnly){
+  const message='Page '+(i+1)+' draws its content inside a web component. The React layout shows a still image.'+(bundle?' Open the interactive preview for animation.':'')
+  if(bundle)bundle.warn(message)
+  else (j.notes??=[]).push(message)
+  for(const width of [390,1024,1440]){
+   put('public/__capture/scene-'+(i+1)+'-'+width+'.png',files['reference/page-'+(i+1)+'-'+width+'.png'])
+  }
+ }
  pages.push(result)
  for(const link of result.links)if(queue.length<count&&!queue.includes(link)&&link!==result.url)queue.push(link)
  await page.close()
@@ -222,7 +236,7 @@ async function build(j,url,count,interactive){
  const probe=await ctx.newPage()
  const prefix='reference/motion-'+(i+1)
  try{
-  if(bundle)probe.on('response',r=>pending.push(bundle.observe(r,new URL(result.url).origin).catch(()=>{})))
+  if(bundle)probe.on('response',r=>pending.push(bundle.observe(r,pageOrigin(probe,result.url)).catch(()=>{})))
   await probe.setViewportSize({width:1440,height:900})
   await probe.goto(queue[i],{waitUntil:'domcontentloaded',timeout:35000})
   await settle(probe)

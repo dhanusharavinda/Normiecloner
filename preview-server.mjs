@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { openPromise } from 'yauzl'
 import mime from 'mime-types'
+import { linkPage } from './playback-assets.mjs'
 
 const sessions = new Map()
 let pending = 0
@@ -79,7 +80,8 @@ async function serve(s, req, res) {
       "; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; base-uri 'self'; frame-ancestors " +
       s.parent +
       "; form-action 'none'; sandbox allow-scripts allow-same-origin"
-  const length = entry.uncompressedSize
+  const override = s.linked.get(file)
+  const length = override?.length ?? entry.uncompressedSize
   const type = mime.lookup(file) || 'application/octet-stream'
   const headers = {
     'Content-Security-Policy': policy,
@@ -103,6 +105,7 @@ async function serve(s, req, res) {
   }
   res.writeHead(bounds ? 206 : 200, headers)
   if (req.method === 'HEAD' || length === 0) return res.end()
+  if (override) return res.end(bounds ? override.subarray(bounds[0], bounds[1] + 1) : override)
   // Media requests frequently abort while another ZIP entry is being read.
   // Use independent cancellable file streams instead of the shared ZIP reader queue.
   if (entry.isEncrypted() || ![0, 8].includes(entry.compressionMethod) || !entry.compressedSize)
@@ -125,7 +128,7 @@ async function serve(s, req, res) {
 }
 async function open(file, parent) {
   const zip = await openPromise(file, { autoClose: false, strictFileNames: true })
-  const s = { file, zip, parent, entries: new Map(), routes: new Map(), key: randomUUID(), used: Date.now() }
+  const s = { file, zip, parent, entries: new Map(), routes: new Map(), linked: new Map(), key: randomUUID(), used: Date.now() }
   s.close = () => {
     sessions.delete(s.key)
     s.server?.close()
@@ -147,12 +150,28 @@ async function open(file, parent) {
     }
     if (s.interactive && s.entries.has('capture.json')) {
       const manifest = JSON.parse(await read(s, 'capture.json', 16777216))
+      s.linkedAssets = manifest.linkedAssets === true
       for (const { source, destination } of manifest.routes || []) {
         if (/^\/__capture\/page-[1-5]\.html$/.test(destination)) s.routes.set(source, 'public' + destination)
       }
       for (const [source, destination] of Object.entries(manifest.assetRoutes || {})) {
         if (typeof destination === 'string' && destination.startsWith('/'))
           s.routes.set(source, 'public' + destination)
+      }
+    }
+    // Older exports have the source URL in TOUR.md. Repair only in memory,
+    // without modifying the saved ZIP, its source viewer or its quality report.
+    if (s.interactive && !s.linkedAssets && s.entries.has('TOUR.md')) {
+      const tour = await read(s, 'TOUR.md', 65536).catch(() => '')
+      const sources = [...tour.matchAll(/^- (https?:\/\/\S+) → (\/(?:page-[2-5])?) ·/gm)]
+      for (const [, base, route] of sources.slice(0, 5)) {
+        const name = s.routes.get(route)
+        if (!URL.canParse(base) || !/^public\/__capture\/page-[1-5]\.html$/.test(name)) continue
+        const raw = await read(s, name, 3000000).catch(() => '')
+        if (!raw) continue
+        const fixed = linkPage(raw, base, path => s.entries.has('public' + path) || s.routes.has(path))
+        if (fixed.html !== raw) s.linked.set(name, Buffer.from(fixed.html))
+        if (fixed.repaired) s.repaired = true
       }
     }
     s.code = [...s.entries.keys()].filter((name) => sourceFile.test(name)).sort()
@@ -164,7 +183,7 @@ async function open(file, parent) {
       s.base = 'http://' + s.host
     }
     sessions.set(s.key, s)
-    return { key: s.key, base: s.base, pages: s.pages, code: s.code, interactive: s.interactive }
+    return { key: s.key, base: s.base, pages: s.pages, code: s.code, interactive: s.interactive, repaired: !!s.repaired }
   } catch (error) {
     s.close()
     throw error
