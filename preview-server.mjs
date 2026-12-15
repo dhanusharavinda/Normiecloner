@@ -76,10 +76,16 @@ async function serve(s, req, res) {
     return deny(400)
   }
   if (path.includes('\\') || path.includes('\0') || path.includes('/../')) return deny(400)
+  let video
+  if (s.portfolio && path.startsWith('/__normie-video/')) {
+    if (!internal || dest !== 'video') return deny()
+    video = s.portfolio.getVideo(path.slice('/__normie-video/'.length))
+    if (!video) return deny(404)
+  }
   const route = s.routes.get(path) || s.routes.get(path.replace(/\/$/, ''))
   const file = route || 'public' + path
   const entry = s.entries.get(file)
-  if (!entry || entry.uncompressedSize > 512 * 1024 * 1024) return deny(404)
+  if (!video && (!entry || entry.uncompressedSize > 512 * 1024 * 1024)) return deny(404)
   const decoder = file === 'public/__capture/classic-worker.js'
   const scripts = s.interactive ? "'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:" : "'none'"
   const policy = decoder
@@ -90,8 +96,8 @@ async function serve(s, req, res) {
       s.parent +
       "; form-action 'none'; sandbox allow-scripts allow-same-origin"
   const override = s.linked.get(file)
-  const length = override?.length ?? entry.uncompressedSize
-  const type = mime.lookup(file) || 'application/octet-stream'
+  const length = video?.length ?? override?.length ?? entry.uncompressedSize
+  const type = video?.type || mime.lookup(file) || 'application/octet-stream'
   const headers = {
     'Content-Security-Policy': policy,
     'Content-Type': mime.contentType(type) || type,
@@ -119,6 +125,10 @@ async function serve(s, req, res) {
   }
   res.writeHead(bounds ? 206 : 200, headers)
   if (req.method === 'HEAD' || length === 0) return res.end()
+  if (video) {
+    const range = bounds ? { start: bounds[0], end: bounds[1] } : {}
+    return pipeline(createReadStream(video.file, range), res)
+  }
   if (override) return res.end(bounds ? override.subarray(bounds[0], bounds[1] + 1) : override)
   // Media requests frequently abort while another ZIP entry is being read.
   // Use independent cancellable file streams instead of the shared ZIP reader queue.
@@ -275,7 +285,8 @@ async function open(file, parent, portfolio) {
 }
 
 // Dedicated origins keep captured scripts outside the editor and public
-// portfolio shell. One live origin per generation and trusted parent.
+// portfolio shell. Keep unpublished uploads off visitor playback origins,
+// even on localhost where the editor and public page have the same parent.
 const playbacks = new Map(),
   playbackHosts = new Map()
 export function portfolioHost(req, res) {
@@ -284,13 +295,13 @@ export function portfolioHost(req, res) {
   serve(session, req, res).catch(() => res.destroy())
   return true
 }
-export async function playPortfolio(file, parent, { domain, script, generation }) {
-  const id = file + '\n' + parent + '\n' + generation
+export async function playPortfolio(file, parent, { domain, script, generation, owner, version, getVideo }) {
+  const id = [file, parent, owner, generation, version].join('\n')
   if (!playbacks.has(id)) {
     if (playbacks.size >= 128) throw Error('No more free playback sessions.')
     playbacks.set(
       id,
-      open(file, parent, { id, domain, script }).catch((error) => {
+      open(file, parent, { id, domain, script, owner, version, getVideo }).catch((error) => {
         playbacks.delete(id)
         throw error
       }),
@@ -301,12 +312,12 @@ export async function playPortfolio(file, parent, { domain, script, generation }
   session.used = Date.now()
   return playback.base + '/?preview=' + playback.key
 }
-export function closePortfolios(directory, generation) {
+export function closePortfolios(directory, owner, version) {
   for (const session of sessions.values()) {
     if (
       session.portfolio &&
       session.file.startsWith(directory) &&
-      (!generation || session.portfolio.id.endsWith('\n' + generation))
+      (!owner || (session.portfolio.owner === owner && session.portfolio.version === version))
     )
       session.close()
   }

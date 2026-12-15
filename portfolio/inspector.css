@@ -1,0 +1,377 @@
+/* The live page fills the space beside the inspector. On narrow screens the
+   page stays above the independently scrollable tools. */
+.toolbar #interact[aria-pressed='true'] {
+  border-color: var(--bright);
+}
+@media (max-width: 1000px) {
+  .toolbar:has(#pick:not([hidden])) {
+    gap: 10px;
+    padding-inline: 12px;
+  }
+  .toolbar:has(#pick:not([hidden])) b {
+    display: none;
+  }
+  .toolbar #interact {
+    display: block;
+    font-size: 13px;
+    margin-right: auto;
+  }
+  .toolbar:has(#pick:not([hidden])) a {
+    white-space: nowrap;
+  }
+}
+main:has(.editingClone:not([hidden])) aside {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0;
+}
+main:has(.editingClone:not([hidden])) nav button {
+  background: transparent;
+}
+main:has(.editingClone:not([hidden])) .scroll {
+  padding: 0 10px 24px;
+}
+main:has(.editingClone:not([hidden])) #notice {
+  margin: 10px 0;
+}
+#elementEditor {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+#elementEditor button {
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 32px;
+  padding: 7px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+#elementEditor button.primary {
+  background: var(--text);
+  color: white;
+}
+#elementEditor button:hover:not(:disabled) {
+  background: #e3e9e9;
+  color: var(--text);
+}
+#elementEditor button.primary:hover:not(:disabled) {
+  background: #2b485b;
+  color: white;
+}
+#elementEditor button:disabled {
+  opacity: 0.58;
+}
+#elementEditor input:not([type='checkbox'], [type='file']),
+#elementEditor select,
+#elementEditor textarea {
+  font-size: 14px;
+  min-height: 36px;
+  margin-top: 5px;
+  padding: 7px 9px;
+}
+#elementEditor label {
+  font-size: 13px;
+}
+#elementEditor select {
+  text-overflow: ellipsis;
+}
+#elementEditor .layerTop {
+  position: sticky;
+  top: 0;
+  background: var(--tint);
+  display: flex;
+  gap: 22px;
+  z-index: 3;
+  padding: 4px 0 0;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--stroke);
+}
+#elementEditor .layerTop button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+  padding: 10px 0;
+}
+#elementEditor .layerTop button[aria-pressed='true'] {
+  border-color: var(--bright);
+  color: var(--text);
+}
+.layerHeading,
+.layerActions,
+.styleTools,
+.addRow,
+#layerFilters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.layerHeading {
+  justify-content: space-between;
+  margin: 10px 0;
+}
+.layerHeading h2 {
+  margin: 0;
+  font-size: 21px;
+}
+.layerHeading span {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#layerTag {
+  font-family: monospace;
+}
+#elementEditor .layerHeading button {
+  border: 0;
+  padding: 4px 0;
+  font-weight: 500;
+  min-height: 26px;
+}
+#elementEditor .layerHeading button:first-child::before {
+  content: '‹';
+  font-size: 20px;
+  line-height: 12px;
+}
+#layerFilters {
+  gap: 0;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+#elementEditor #layerFilters button {
+  font-size: 12px;
+  padding: 5px 6px;
+  border: 0;
+  color: var(--muted);
+}
+#elementEditor #layerFilters [aria-pressed='true'] {
+  background: #dfe6e7;
+  color: var(--text);
+}
+#layerBrowser {
+  min-width: 0;
+}
+#layerTree {
+  overflow: auto;
+  max-height: calc(100dvh - 375px);
+  min-height: 0;
+  scrollbar-width: thin;
+}
+#layerTree:not(:empty) {
+  border-block: 1px solid var(--stroke);
+  padding-block: 5px;
+}
+.layerRow {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 32px;
+  align-items: center;
+  border-radius: 6px;
+  min-height: 35px;
+}
+.layerRow:hover,
+.layerRow:focus-within {
+  background: #e7ebec;
+}
+.layerRow.isRemoved {
+  color: var(--muted);
+}
+.layerRow[data-drop='before'] {
+  box-shadow: inset 0 2px var(--bright);
+}
+.layerRow[data-drop='after'] {
+  box-shadow: inset 0 -2px var(--bright);
+}
+.layerPick[draggable='true'] svg {
+  cursor: grab;
+}
+.layerRow.isRemoved .layerPick span {
+  text-decoration: line-through;
+}
+#elementEditor .layerRow button {
+  border: 0;
+  padding: 4px;
+  min-width: 0;
+}
+#elementEditor .layerRow .layerPick {
+  justify-content: flex-start;
+  font-weight: 500;
+  text-align: left;
+  gap: 8px;
+}
+.layerRow svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #52636d;
+}
+.layerPick span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+.layerPick small {
+  font-size: 11px;
+  margin-left: auto;
+  color: var(--muted);
+}
+#elementEditor .layerActions {
+  margin-block: 10px 14px;
+}
+#elementEditor .layerActions button {
+  background: white;
+}
+#elementEditor #moveEarlier,
+#elementEditor #moveLater {
+  font-size: 17px;
+  width: 34px;
+}
+#elementEditor #removeLayer {
+  margin-left: auto;
+  color: #a73521;
+}
+#elementEditor #removeLayer.restore {
+  color: #165246;
+  background: #e5f2ee;
+}
+#elementEditor #restoreAll {
+  margin-top: 8px;
+}
+#elementEditor .addRow select {
+  margin-top: 0;
+}
+#insertBlock {
+  padding: 0 0 16px;
+  border-bottom: 1px solid var(--stroke);
+}
+#videoChoice .upload {
+  background: white;
+}
+.videoOptions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+#elementEditor .videoOptions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  margin: 12px 0 0;
+}
+#elementEditor #resetVideo {
+  margin-top: 10px;
+}
+#elementEditor .quiet {
+  padding: 5px 0;
+  font-weight: 500;
+}
+#elementEditor details {
+  padding: 12px 0;
+  margin: 0;
+}
+#elementEditor details summary {
+  font-size: 14px;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#elementEditor details summary::after {
+  content: '+';
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 1;
+}
+#elementEditor details[open] summary::after {
+  content: '−';
+}
+.styleGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 10px;
+  row-gap: 2px;
+}
+.styleField {
+  position: relative;
+  min-width: 0;
+}
+#elementEditor .styleField label {
+  font-size: 12px;
+  margin: 12px 0 0;
+}
+#elementEditor .styleField button {
+  font-size: 17px;
+  position: absolute;
+  top: 8px;
+  right: 0;
+  min-height: 22px;
+  line-height: 1;
+  width: 22px;
+  padding: 0;
+  border: none;
+}
+#elementEditor .styleField input[type='color'] {
+  padding: 2px;
+  cursor: pointer;
+}
+#elementEditor .styleField:not(.hasValue) input[type='color'] {
+  opacity: 0.55;
+}
+#elementEditor .styleField.hasValue input,
+#elementEditor .styleField.hasValue select {
+  border-color: #628894;
+}
+#elementEditor .styleTools {
+  border-top: 1px solid var(--stroke);
+  padding: 14px 0 6px;
+}
+.styleTools button {
+  flex: 1;
+}
+#elementEditor [aria-invalid='true'] {
+  border-color: #a73521;
+}
+#elementEditor [aria-invalid='true'] + p {
+  color: #a73521;
+}
+#elementEditor #binding {
+  font-size: 12px;
+}
+@media (max-width: 740px) {
+  #layerTree {
+    max-height: 50dvh;
+  }
+  #elementEditor .layerTop {
+    margin-bottom: 10px;
+  }
+  .layerRow {
+    min-height: 40px;
+  }
+  #elementEditor input:not([type='checkbox'], [type='file']),
+  #elementEditor select,
+  #elementEditor textarea {
+    font-size: 16px;
+  }
+  #elementEditor .layerActions button {
+    min-height: 38px;
+  }
+  .toolbar {
+    gap: 10px;
+    padding-inline: 12px;
+  }
+  .toolbar b,
+  .toolbar a {
+    font-size: 12px;
+  }
+}

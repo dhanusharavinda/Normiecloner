@@ -6,6 +6,7 @@
     <title>Portfolio studio · Normie</title>
     <link rel="icon" href="/studio/mark.svg" />
     <link rel="stylesheet" href="/studio/style.css" />
+    <link rel="stylesheet" href="/studio/inspector.css" />
     <script type="module" src="/studio/app.mjs"></script>
   </head>
   <body>
@@ -13,8 +14,8 @@
       <a id="brand" href="/studio" aria-label="Normie"><img src="/studio/mark.svg" alt="" />normie</a>
       <h1>Portfolio studio</h1>
       <span id="saved" role="status"></span>
-      <button id="undo" aria-label="Undo edit" title="Undo edit" disabled>↶</button>
-      <button id="redo" aria-label="Redo edit" title="Redo edit" disabled>↷</button>
+      <button id="undo" aria-label="Undo edit" title="Undo (Ctrl+Z)" disabled>↶</button>
+      <button id="redo" aria-label="Redo edit" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
       <button id="logout" hidden>Sign out</button>
       <button class="primary" id="publish" disabled>Publish</button>
     </header>
@@ -116,37 +117,130 @@
             </form>
           </div>
           <div id="content" hidden>
-            <h2>Portfolio details</h2>
+            <h2 id="detailsHeading">Portfolio details</h2>
             <p id="questions"></p>
             <div id="elementEditor" hidden>
-              <strong>On the original page</strong>
-              <p>Click text or a photo to edit it. Use the list for backgrounds and hidden images.</p>
-              <select id="element" aria-label="Page element"></select>
-              <div id="imageChoice" hidden>
-                <label for="imageUpload" class="upload">
-                  <img id="imageThumb" alt="" hidden />
-                  <strong>Replace this image</strong>
-                  <span>Choose a JPEG, PNG or WebP up to 10 MB</span>
-                  <input id="imageUpload" type="file" accept="image/jpeg,image/webp,image/png" />
-                </label>
-                <label for="imageField">Image to show</label>
-                <select id="imageField">
-                  <option value="">Default</option>
-                  <option value="uploaded" disabled hidden>This upload</option>
-                  <option value="original">Original image</option>
-                  <option value="portrait">My portrait</option>
-                  <option value="photo1">First project photo</option>
-                  <option value="photo2">Second project photo</option>
-                  <option value="hide">Hide this image</option>
-                </select>
-                <button type="button" class="quiet" id="resetImage">Reset this image</button>
+              <div class="layerTop">
+                <button id="allLayers" type="button" aria-pressed="true">Layers</button>
+                <button id="profileTab" type="button" aria-pressed="false">Profile</button>
               </div>
-              <div id="customCopy" hidden>
-                <label for="replacement">Edit this text</label>
-                <textarea id="replacement" maxlength="2000" rows="3"></textarea>
-                <button type="button" id="revertCopy" class="quiet">Reset this text</button>
+              <div id="layerBrowser">
+                <div class="layerHeading">
+                  <h2>Page layers</h2>
+                  <span id="layerCount"></span>
+                </div>
+                <p>
+                  Click the preview to edit. Drag layers in the same group to reorder them. The eye removes or
+                  restores a layer.
+                </p>
+                <input
+                  type="search"
+                  id="layerSearch"
+                  placeholder="Find text, sections or media"
+                  aria-label="Search layers"
+                  autocomplete="off"
+                />
+                <div id="layerFilters" aria-label="Filter layers">
+                  <button data-filter="all" aria-pressed="true">All</button>
+                  <button data-filter="layout" aria-pressed="false">Layout</button>
+                  <button data-filter="media" aria-pressed="false">Media</button>
+                  <button data-filter="edited" aria-pressed="false">Edited</button>
+                  <button data-filter="hidden" aria-pressed="false">Removed</button>
+                </div>
+                <div id="layerTree" aria-label="Page layers"></div>
+                <p id="noLayers" role="status">Reading the page…</p>
+                <button type="button" id="restoreAll" hidden>Restore removed layers</button>
               </div>
-              <p class="hint" id="binding"></p>
+              <div id="layerInspector" hidden>
+                <div class="layerHeading">
+                  <button id="backLayers">All layers</button
+                  ><button id="parentLayer" title="Select surrounding layout (Alt+Up)">Select parent</button>
+                </div>
+                <div class="layerHeading">
+                  <h2 id="layerName">Edit layer</h2>
+                  <span id="layerTag"></span>
+                </div>
+                <select id="element" aria-label="Page element"></select>
+                <div class="layerActions">
+                  <button id="moveEarlier" aria-label="Move up" title="Move up">↑</button>
+                  <button id="moveLater" aria-label="Move down" title="Move down">↓</button>
+                  <button id="toggleAdd" aria-expanded="false">+ Add</button>
+                  <button id="removeLayer" title="Remove from the page (Delete)">Remove</button>
+                </div>
+                <p id="removedInfo" hidden></p>
+                <div id="insertBlock" hidden>
+                  <label for="addKind">Insert after this layer</label>
+                  <div class="addRow">
+                    <select id="addKind"></select
+                    ><button id="addLayer" class="primary">Insert</button>
+                  </div>
+                </div>
+                <div id="layerContent">
+                  <div id="linkedField"></div>
+                  <div id="videoChoice" hidden>
+                    <label for="videoUpload" class="upload">
+                      <strong id="videoLabel">Replace video</strong>
+                      <span>Upload an MP4 or WebM up to 20 MB</span>
+                      <input id="videoUpload" type="file" accept="video/mp4,video/webm" />
+                    </label>
+                    <div class="videoOptions">
+                      <label><input type="checkbox" data-video="controls" />Controls</label>
+                      <label><input type="checkbox" data-video="muted" />Mute</label>
+                      <label><input type="checkbox" data-video="loop" />Loop</label>
+                      <label><input type="checkbox" data-video="autoplay" />Autoplay</label>
+                    </div>
+                    <button id="resetVideo" class="quiet">Reset video</button>
+                  </div>
+                  <div id="imageChoice" hidden>
+                    <label for="imageUpload" class="upload">
+                      <img id="imageThumb" alt="" hidden />
+                      <strong id="imageLabel">Replace this image</strong>
+                      <span>Choose a JPEG, PNG or WebP up to 10 MB</span>
+                      <input id="imageUpload" type="file" accept="image/jpeg,image/webp,image/png" />
+                    </label>
+                    <label for="imageField">Image to show</label>
+                    <select id="imageField">
+                      <option value="">Default</option>
+                      <option value="uploaded" disabled hidden>This upload</option>
+                      <option value="original">Original image</option>
+                      <option value="portrait">My portrait</option>
+                      <option value="photo1">First project photo</option>
+                      <option value="photo2">Second project photo</option>
+                      <option value="hide">Hide this image</option>
+                    </select>
+                    <button type="button" class="quiet" id="resetImage">Reset this image</button>
+                    <label id="altLabel"
+                      >Image description<input
+                        id="layerAlt"
+                        maxlength="250"
+                        placeholder="Describe this image"
+                    /></label>
+                  </div>
+                  <button type="button" class="quiet" id="localCopy" hidden>Edit only this layer</button>
+                  <div id="customCopy" hidden>
+                    <label for="replacement">Edit this text</label>
+                    <textarea id="replacement" maxlength="2000" rows="3"></textarea>
+                    <button type="button" id="revertCopy" class="quiet">Reset this text</button>
+                  </div>
+                  <p class="hint" id="binding"></p>
+                  <div id="customLink" hidden>
+                    <label for="destination">Link destination</label>
+                    <input
+                      id="destination"
+                      type="url"
+                      inputmode="url"
+                      placeholder="https://"
+                      maxlength="1024"
+                    />
+                    <p class="hint" id="linkInfo">Visitors open this link from the profile panel.</p>
+                  </div>
+                  <div id="styleControls"></div>
+                  <div class="styleTools">
+                    <button id="copyStyle">Copy style</button><button id="pasteStyle">Paste style</button>
+                  </div>
+                  <button id="resetLayer" class="quiet">Reset this layer</button>
+                </div>
+              </div>
             </div>
             <form id="profile" autocomplete="off"></form>
           </div>
@@ -210,7 +304,8 @@
       <section aria-label="Live preview">
         <div class="toolbar">
           <b id="previewLabel">Live preview</b>
-          <button id="pick" aria-pressed="false" hidden>Click to edit</button>
+          <button id="pick" aria-pressed="false" hidden>Inspect</button>
+          <button id="interact" aria-pressed="true" hidden>Interact</button>
           <a id="live" href="#" target="_blank" rel="noopener" hidden>View site ↗</a>
           <button id="desktop" aria-pressed="true">Full width</button>
           <button id="phone" aria-pressed="false">Phone</button>

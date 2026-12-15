@@ -5,6 +5,8 @@ import { hasScene } from './layout.mjs'
 import { markup, stylesheet } from './render.mjs'
 import { animate } from './motion.mjs'
 import { readResume, imageData } from './files.mjs'
+import { createInspector } from './inspector.mjs'
+import { templateTools } from './template-tools.mjs'
 
 const $ = (id) => document.getElementById(id)
 const selectAll = (selector) => [...document.querySelectorAll(selector)]
@@ -63,57 +65,16 @@ let stopMotion = () => {},
 const undo = [],
   redo = []
 const controls = new Map()
-const previewFields = {
-  'header strong': 'name',
-  footer: 'name',
-  '.role': 'role',
-  h1: 'headline',
-  '.intro p': 'bio',
-  '.skills p': 'skills',
-  '.experience p': 'experience',
-  '.education p': 'education',
-  '.projects h2': 'section',
-  '.contact a[href^="mailto:"]': 'email',
-  '.contact a[target]': 'profile',
-  '.intro img': 'portrait',
-  'canvas[data-portrait]': 'portrait',
-}
-
-function bindPreview(doc) {
-  const mark = (node, field) => {
-    if (!node || !controls.has(field)) return
-    node.dataset.edit = field
-    node.title = 'Edit ' + (labels[field] || 'image')
-  }
-  for (const [selector, field] of Object.entries(previewFields)) mark(doc.querySelector(selector), field)
-  for (const article of doc.querySelectorAll('article')) {
-    const n = article.dataset.number
-    for (const [selector, prefix] of [
-      ['h3', 'title'],
-      ['p', 'body'],
-      ['a', 'link'],
-      ['img', 'photo'],
-    ])
-      mark(article.querySelector(selector), prefix + n)
-  }
-  doc.onclick = (event) => {
-    const target = event.target.closest('[data-edit]')
-    const anchor = event.target.closest('a')
-    if (anchor) {
-      event.preventDefault()
-      if (anchor.hash && !target) doc.getElementById(anchor.hash.slice(1))?.scrollIntoView()
-    }
-    if (!target || busy || !canEdit()) return
-    const control = controls.get(target.dataset.edit)
-    if (!control) return
-    tab('content')
-    const details = control.closest('details')
-    if (details) details.open = true
-    control.focus({ preventScroll: true })
-    control.scrollIntoView({ block: 'center' })
-  }
-}
-
+const templateInspector = templateTools({
+  frame,
+  controls,
+  getProject: () => project,
+  record,
+  changed,
+  open: () => tab('content'),
+  orderChanged: drawOrder,
+  canEdit: () => !busy && canEdit(),
+})
 async function api(action, body) {
   const res = await fetch('/studio/api/' + action, {
     method: body ? 'POST' : 'GET',
@@ -214,161 +175,57 @@ let player,
 function pickMode(enabled) {
   picking = enabled
   $('pick').setAttribute('aria-pressed', String(enabled))
-  $('pick').textContent = enabled ? 'Interact' : 'Click to edit'
+  $('interact').setAttribute('aria-pressed', String(!enabled))
   player?.paint(project, picking)
 }
-$('pick').onclick = () => (picking ? pickMode(false) : tab('content'))
+$('pick').onclick = () => tab('content')
+$('interact').onclick = () => pickMode(false)
 $('editPortfolio').onclick = () => {
   compare(false)
   tab('content')
 }
+const inspector = createInspector({
+  controls,
+  labels,
+  getProject: () => project,
+  record,
+  changed,
+  note,
+  player: () => player,
+  canEdit: () => !busy && canEdit(),
+  open: () => {
+    if ($('content').hidden || !picking) tab('content')
+  },
+  pending: () => filePending,
+  uploading: (value) => {
+    filePending = value
+    price()
+  },
+})
 function releaseClone() {
   player?.destroy()
+  if (playback) inspector.clear()
   player = playback = null
   picking = false
-}
-function showImageChoice(slot) {
-  const choice = project.imageEdits?.[slot.id] || ''
-  const upload = choice.startsWith('data:image/jpeg;base64,')
-  const key = choice || slot.field
-  const value = upload ? choice : project.fields[key]
-  const thumb = $('imageThumb')
-  thumb.hidden = !value?.startsWith('data:image/jpeg;base64,')
-  if (thumb.hidden) thumb.removeAttribute('src')
-  else if (thumb.getAttribute('src') !== value) thumb.src = value
-  $('imageField').querySelector('[value=uploaded]').hidden = !upload
-  $('imageField').querySelector('[value=original]').hidden = !slot.field
-  $('imageField').value = upload ? 'uploaded' : choice
-  $('resetImage').disabled = !choice
-  $('binding').textContent = upload
-    ? 'Only this image has changed.'
-    : choice === 'hide'
-      ? 'Hidden. You can still select it from the list.'
-      : controls.has(key)
-        ? thumb.hidden
-          ? 'Add the linked photo in your details or upload here.'
-          : 'Linked to your ' + (key === 'portrait' ? 'portrait.' : 'project photo.')
-        : 'Showing the original image.'
-}
-function editTarget(slot, managed) {
-  if (!project.clone || !canEdit() || busy) return
-  if ($('content').hidden) tab('content')
-  managed ||= slot?.managed
-  const image = slot?.kind === 'image'
-  $('imageChoice').hidden = !image
-  const field = managed || slot?.field
-  const control = controls.get(field)
-  $('element').value = slot?.id || ''
-  const custom = slot && !managed && ['text', 'link'].includes(slot.kind) && slot.tag !== 'svg'
-  $('customCopy').hidden = !custom
-  $('binding').textContent = control ? 'Linked to ' + (labels[field] || 'your image') + '.' : ''
-  if (custom) $('replacement').value = project.edits[slot.id] ?? project.fields[field] ?? slot.text
-  if (image) {
-    showImageChoice(slot)
-    $('imageUpload').focus({ preventScroll: true })
-    $('elementEditor').scrollIntoView({ block: 'nearest' })
-  } else if (control && !(slot && Object.hasOwn(project.edits, slot.id))) {
-    const details = control.closest('details')
-    if (details) details.open = true
-    control.focus({ preventScroll: true })
-    control.scrollIntoView({ block: 'center' })
-  } else if (custom) {
-    $('replacement').focus()
-    $('replacement').select()
-  }
-}
-$('element').onchange = () => {
-  const slot = playback?.slots?.find((s) => s.id === $('element').value)
-  if (slot) player?.focus(slot.id)
-  editTarget(slot)
-}
-function setImage(id, value) {
-  if (!project.clone || !playback?.slots?.some((s) => s.kind === 'image' && s.id === id)) return
-  const next = { ...project.imageEdits }
-  if (value) next[id] = value
-  else delete next[id]
-  checkImages(project.fields, next)
-  record()
-  project.imageEdits = next
-  changed()
-}
-$('imageField').onchange = () => setImage($('element').value, $('imageField').value)
-$('resetImage').onclick = () => setImage($('element').value, '')
-$('imageUpload').onchange = async () => {
-  const picker = $('imageUpload')
-  const file = picker.files[0]
-  const id = $('element').value
-  const current = project
-  if (!file || !id || filePending) return
-  picker.disabled = filePending = true
-  price()
-  try {
-    const data = await imageData(file)
-    if (current === project) setImage(id, data)
-  } catch (err) {
-    error(err)
-  } finally {
-    picker.value = ''
-    picker.disabled = filePending = false
-    price()
-  }
-}
-$('replacement').oninput = () => {
-  const id = $('element').value
-  if (!id || !project.clone) return
-  record('copy:' + id)
-  project.edits[id] = $('replacement').value
-  $('binding').textContent = 'Custom text for this element only.'
-  changed()
-}
-$('revertCopy').onclick = () => {
-  const id = $('element').value
-  if (!id || !project.clone) return
-  record()
-  delete project.edits[id]
-  $('element').onchange()
-  changed()
 }
 function displayClone() {
   const id = project.generation
   if (playback?.id === id) {
     player?.paint(project, picking)
-    const slot = playback.slots?.find((s) => s.id === $('element').value)
-    if (slot?.kind === 'image') showImageChoice(slot)
-    else if (slot && document.activeElement !== $('replacement'))
-      $('replacement').value = project.edits[slot.id] ?? project.fields[slot.field] ?? slot.text
+    inspector.refresh()
     return
   }
   releaseClone()
   picking = !$('content').hidden
   pickMode(picking)
   const current = (playback = { id })
-  $('element').replaceChildren(new Option('Select text or an image', ''))
-  $('imageChoice').hidden = true
-  $('customCopy').hidden = true
-  $('binding').textContent = ''
+  inspector.clear()
   api('play', { id })
     .then((descriptor) => {
       if (playback !== current) return
-      current.slots = descriptor.slots
-      const images = document.createElement('optgroup')
-      images.label = 'Images and backgrounds'
-      for (const slot of current.slots) {
-        if (!slot.selector || slot.kind === 'canvas') continue
-        if (slot.kind === 'image') {
-          const label = slot.tag === 'img' ? 'Image' : slot.tag === 'svg' ? 'Illustration' : 'Background'
-          const title = slot.text || slot.section
-          images.append(
-            new Option(label + ' ' + (images.childElementCount + 1) + ' · ' + title.slice(0, 52), slot.id),
-          )
-          continue
-        }
-        const title = slot.text || slot.field || slot.kind
-        $('element').add(new Option(slot.section + ' · ' + title.slice(0, 64), slot.id))
-      }
-      if (images.childElementCount) $('element').firstElementChild.after(images)
+      inspector.start(descriptor.slots)
       player = mountClone($('cloneView'), descriptor, {
-        select: editTarget,
+        ...inspector.hooks,
         warn: (message) => note(message, true),
       })
       player.paint(project, picking)
@@ -379,7 +236,6 @@ function displayClone() {
       error(err)
     })
 }
-
 function reveal(field) {
   if (project.clone && !sample) return
   const group = Object.keys(groups).find((name) => groups[name].includes(field))
@@ -391,6 +247,9 @@ function reveal(field) {
 function paint() {
   price()
   const view = sample || project
+  templateInspector.show(!view.clone && canEdit())
+  $('detailsHeading').hidden = $('questions').hidden = !!view.clone
+  $('content').classList.toggle('editingClone', !!view.clone)
   const f = view.fields
   $('questions').textContent = !f.name?.trim()
     ? 'What name should visitors see?'
@@ -410,6 +269,7 @@ function paint() {
     return
   }
   releaseClone()
+  $('profile').hidden = false
   renderFrame = requestAnimationFrame(() => {
     const doc = frame.contentDocument
     if (!doc?.body) return
@@ -420,9 +280,7 @@ function paint() {
       css = doc.createElement('style')
       doc.head.append(css)
     }
-    const rules =
-      stylesheet(view.theme, view) +
-      ' [data-edit]{cursor:pointer}[data-edit]:hover{outline:1px dashed currentColor;outline-offset:4px}'
+    const rules = stylesheet(view.theme, view)
     if (css.textContent !== rules) css.textContent = rules
     const holder = doc.createElement('template')
     holder.innerHTML = markup(view, !f.name?.trim() || !f.headline?.trim())
@@ -441,7 +299,7 @@ function paint() {
     if (keep) canvas.replaceWith(oldCanvas)
     else stopMotion()
     doc.body.replaceChildren(holder.content)
-    bindPreview(doc)
+    templateInspector.bind(doc)
     if (!keep) stopMotion = hasScene(view) ? animatePortrait(doc) : animate(doc)
     doc.documentElement.scrollTop = scroll
     reveal(document.activeElement.dataset.field)
@@ -493,7 +351,7 @@ function upload(parent, field, labelText) {
     picker.disabled = true
     try {
       const data = await imageData(picker.files[0])
-      checkImages({ ...project.fields, [field]: data }, project.imageEdits)
+      checkImages({ ...project.fields, [field]: data }, project.imageEdits, project.layers)
       record()
       project.fields[field] = data
       remove.hidden = false
@@ -641,7 +499,7 @@ function price() {
   for (const button of selectAll('[data-tab]'))
     button.disabled = button.dataset.tab === 'start' ? busy : locked
   $('desktop').hidden = $('phone').hidden = !$('clonePreview').hidden || !$('building').hidden
-  $('pick').hidden = $('desktop').hidden || !project.clone || !canEdit()
+  $('interact').hidden = $('pick').hidden = $('desktop').hidden || !project.clone || !canEdit()
   $('previewLabel').textContent = !$('building').hidden
     ? 'Checking design'
     : !$('clonePreview').hidden
@@ -808,7 +666,7 @@ async function follow(job) {
   selected = job.template === undefined ? 'custom' : String(job.template)
   $('summary').textContent = 'AI matched ' + job.matches + ' design elements to your portfolio.'
   $('editingTip').textContent = project.clone
-    ? 'Choose Edit portfolio to change text in the running clone. Check the original images, animations and text before publishing.'
+    ? 'Choose Edit portfolio and click in the preview to change text, media or entire sections. Use Layers to find anything hidden.'
     : 'Click text or images in the preview to edit. Review your details before publishing.'
   const preview = source?.preview
   reset()
@@ -920,6 +778,7 @@ $('publish').onclick = () => {
   const f = project.fields
   if (!f.name?.trim() || !f.headline?.trim()) {
     tab('content')
+    if (project.clone) inspector.profile()
     note('Add a name and a headline to publish. The rest is optional.', true)
     controls.get(!f.name?.trim() ? 'name' : 'headline').focus()
     return
@@ -936,9 +795,10 @@ $('publish').onclick = () => {
   if (project.clone)
     $('scope').textContent +=
       ' This page runs captured scripts. Review any remaining original images, claims and contact details.'
-  $('review').textContent = f.email
-    ? 'Visible contact email · ' + f.email
-    : 'Empty fields and preview prompts stay private.'
+  $('review').textContent =
+    f.email && !project.templateEdits?.contactBlock?.hidden && !project.templateEdits?.email?.hidden
+      ? 'Visible contact email · ' + f.email
+      : 'Empty fields and preview prompts stay private.'
   $('publishTitle').textContent = site ? 'Update your portfolio' : 'Publish portfolio'
   $('confirm').textContent = site ? 'Publish changes' : 'Publish'
   $('slug').value =

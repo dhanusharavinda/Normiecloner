@@ -38,6 +38,11 @@ const files = {
   '/studio/app.mjs': 'portfolio/app.mjs',
   '/studio/files.mjs': 'portfolio/files.mjs',
   '/studio/model.mjs': 'portfolio/model.mjs',
+  '/studio/template-model.mjs': 'portfolio/template-model.mjs',
+  '/studio/template-tools.mjs': 'portfolio/template-tools.mjs',
+  '/studio/layers.mjs': 'portfolio/layers.mjs',
+  '/studio/inspector.mjs': 'portfolio/inspector.mjs',
+  '/studio/inspector.css': 'portfolio/inspector.css',
   '/studio/render.mjs': 'portfolio/render.mjs',
   '/studio/motion.mjs': 'portfolio/motion.mjs',
   '/studio/portrait.mjs': 'portfolio/portrait.mjs',
@@ -158,7 +163,12 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
     if (!row) return res.writeHead(404).end()
     if (row.interactive) {
       const project = JSON.parse(row.interactive)
-      const view = await clones.view(row.owner, project.generation, new URL(publicLink(slug)).origin)
+      // Keep hidden uploads restorable in the owner's editor only.
+      for (const layer of Object.values(project.layers || {})) if (layer.hidden) delete layer.video
+      const view = await clones.view(row.owner, project.generation, new URL(publicLink(slug)).origin, {
+        project,
+        version: row.version,
+      })
       const data = JSON.stringify({ view, project }).replaceAll('<', '\\u003c')
       const script =
         'const {view,project}=' +
@@ -228,7 +238,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         'Content-Security-Policy',
         "default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'self' " +
           (hosted ? (domain ? 'https://*.' + domain : '') : 'http://127.0.0.1:*') +
-          "; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          "; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       )
       if (get && (path === '/' || path === '/studio/'))
         return res.writeHead(302, { Location: '/studio' }).end()
@@ -270,6 +280,11 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         return json(job)
       }
       if (get) return res.writeHead(404).end()
+      if (action === 'video') {
+        const generation = url.searchParams.get('generation')
+        clones.lookup(owner, generation)
+        return json(await clones.videos.upload(owner, generation, req))
+      }
       if (action === 'play') {
         const { id } = await readBody(req, 2048)
         return json(await clones.view(owner, id, origin))
@@ -282,7 +297,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       if ((previous?.version ?? null) !== body.version)
         fail(409, 'Another tab changed this site. Reload to review the latest version.')
       if (action === 'unpublish') {
-        if (previous) clones.revoke(JSON.parse(previous.project).generation)
+        if (previous) clones.revoke(owner, previous.version)
         remove.run(owner)
         return json({ removed: true })
       }
@@ -305,6 +320,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         fail(409, 'Generate a portfolio with your résumé before publishing.')
       if (project.clone) {
         const content = clones.lookup(owner, project.generation)
+        clones.videos.validate(owner, project)
         const slots = JSON.parse(content.slots)
         if (
           Object.keys(project.edits).some(
@@ -317,6 +333,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
           fail(400, 'Unknown element in this portfolio.')
         const version = randomUUID()
         save.run(owner, slug, version, JSON.stringify(project), Buffer.alloc(0), Buffer.alloc(0))
+        if (previous) clones.revoke(owner, previous.version)
         return json({ url: publicLink(slug), slug, version })
       }
       const animated = !project.fields.portrait && ['webgl', 'ambient'].includes(project.theme.motion)
@@ -324,6 +341,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       const html = Buffer.from(renderPage(project, script))
       const version = randomUUID() + '.' + hash(script)
       save.run(owner, slug, version, JSON.stringify(project), html, gzipSync(html, { level: 3 }))
+      if (previous) clones.revoke(owner, previous.version)
       return json({ url: publicLink(slug), slug, version })
     } catch (error) {
       if (res.headersSent) return res.end()

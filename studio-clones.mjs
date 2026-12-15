@@ -1,7 +1,9 @@
 import { resolve, join, sep } from 'node:path'
 import { readdir, stat, unlink } from 'node:fs/promises'
 import { playPortfolio, closePortfolios } from './preview-server.mjs'
+import { createVideos } from './studio-videos.mjs'
 import { installClone } from './portfolio/clone-runtime.mjs'
+import { installInspector } from './portfolio/inspect-runtime.mjs'
 import { cloneVisuals } from './portfolio/clone-visuals.mjs'
 import { andreyVisuals } from './portfolio/clone-andrey.mjs'
 import { bombayVisuals, bombayAssets } from './portfolio/clone-bombay.mjs'
@@ -29,6 +31,7 @@ function adapter(host) {
 
 export function createClones(db, directory, domain, spend) {
   const folder = resolve(directory, 'playback')
+  const videos = createVideos(db, directory)
   db.exec(`CREATE TABLE IF NOT EXISTS studio_clones (
     owner TEXT NOT NULL, generation TEXT NOT NULL, archive TEXT NOT NULL, host TEXT NOT NULL,
     slots TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(owner,generation))`)
@@ -40,6 +43,7 @@ export function createClones(db, directory, domain, spend) {
     AND json_extract(sites.project,'$.generation')=studio_clones.generation)`)
   async function sweep() {
     dropOld.run(Date.now() - 90 * 86400000)
+    await videos.sweep()
     const files = await readdir(folder).catch(() => [])
     for (const file of files) {
       if (!/^[a-f0-9]{64}\.zip$/.test(file)) continue
@@ -78,25 +82,34 @@ export function createClones(db, directory, domain, spend) {
       })
     return row
   }
-  async function view(owner, id, parent) {
+  async function view(owner, id, parent, publication) {
     const row = lookup(owner, id)
     const file = join(folder, row.archive + '.zip')
     const visuals = adapter(row.host)
     const prefix =
       '(' + installClone.toString() + ')(' + JSON.stringify(parent) + ',' + (visuals?.toString() || 'null')
+    const suffix = ',' + installInspector.toString() + ')'
     const script =
       visuals === bombayVisuals
-        ? (jsx) => prefix + ',' + JSON.stringify(bombayAssets(jsx)).replaceAll('<', '\\u003c') + ')'
-        : prefix + ')'
-    const url = await playPortfolio(file, parent, { domain, script, generation: id })
+        ? (jsx) => prefix + ',' + JSON.stringify(bombayAssets(jsx)).replaceAll('<', '\\u003c') + suffix
+        : prefix + ',null' + suffix
+    const url = await playPortfolio(file, parent, {
+      domain,
+      script,
+      generation: id,
+      owner,
+      version: publication?.version,
+      getVideo: videos.playback(owner, id, publication),
+    })
     return { url, host: row.host, slots: JSON.parse(row.slots) }
   }
   return {
     saveClone,
     view,
     lookup,
-    revoke(id) {
-      if (id) closePortfolios(folder + sep, id)
+    videos,
+    revoke(owner, version) {
+      closePortfolios(folder + sep, owner, version)
     },
     close() {
       clearInterval(timer)

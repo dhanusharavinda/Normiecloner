@@ -1,6 +1,6 @@
 // Serialized into the isolated, offline page before its original scripts.
 // No Studio session, raw résumé, API key or editor document enters this realm.
-export function installClone(parentOrigin, visuals, assets) {
+export function installClone(parentOrigin, visuals, assets, installInspector) {
   const updateVisuals = visuals?.(assets)
   const notify = (kind, id, field) => parent.postMessage({ normie: kind, id, field }, parentOrigin)
   const normalized = (value) =>
@@ -14,7 +14,11 @@ export function installClone(parentOrigin, visuals, assets) {
     announced = false,
     hydrated = false
   const nodes = new Map()
-  const observer = new MutationObserver(schedule)
+  const inspector = installInspector?.({ parentOrigin, nodes, schedule, write, restore, showImage })
+  const observer = new MutationObserver((records) => {
+    inspector?.changed(records)
+    schedule()
+  })
   const observe = () =>
     observer.observe(document.body, { subtree: true, childList: true, characterData: true })
   const originals = new WeakMap()
@@ -46,19 +50,104 @@ export function installClone(parentOrigin, visuals, assets) {
     customized.delete(node)
   }
 
+  // Measure the layout widths, ignoring animated transforms and the last
+  // fit. Only shrink overflowing rows of letter boxes, never the heading.
+  const letterRows = new Set()
+  const fitted = new Set()
+  function fitLetters() {
+    const sizes = new Map()
+    for (const row of letterRows) {
+      if (!row.isConnected || !row.firstElementChild || (row.style.zoom && !fitted.has(row))) continue
+      const available = row.parentElement.clientWidth
+      if (!available || getComputedStyle(row.firstElementChild).display !== 'inline-block') continue
+      const width = Array.from(row.children).reduce((sum, el) => sum + el.offsetWidth, 0)
+      if (width > available) sizes.set(row, Math.max(0.5, (available * 0.97) / width).toFixed(3))
+    }
+    for (const row of fitted) {
+      if (sizes.has(row)) continue
+      row.style.removeProperty('zoom')
+      fitted.delete(row)
+    }
+    for (const [row, scale] of sizes) {
+      if (Number(row.style.zoom) !== Number(scale)) row.style.zoom = scale
+      fitted.add(row)
+    }
+  }
+  const refit = () => {
+    if (letterRows.size) schedule()
+  }
+  window.addEventListener('resize', refit)
+  document.fonts?.addEventListener('loadingdone', refit)
+
+  // Some headings animate a separate row of character wrappers for every
+  // line. Refill those rows at word boundaries, keeping each wrapper alive.
+  function writeLines(node, text, value) {
+    if (!node.matches('h1,h2,h3,h4,h5,h6,[role=heading]') || text.length < 4 || !value.trim()) return false
+    const lines = []
+    for (const t of text) {
+      if (Array.from(originals.get(t).trim()).length > 2) return false
+      const row = t.parentElement.parentElement
+      if (!row || row === node || !node.contains(row)) return false
+      if (lines.at(-1)?.row !== row) lines.push({ row, cells: [] })
+      lines.at(-1).cells.push(t)
+    }
+    if (
+      lines.length < 2 ||
+      lines.length > 16 ||
+      lines.some(
+        ({ row, cells }) =>
+          cells.length < 2 || !['block', 'flex', 'grid'].includes(getComputedStyle(row).display),
+      )
+    )
+      return false
+    const words = value.match(/\S+\s*/gu)
+    if (!words) return false
+    words[0] = value.slice(0, value.length - value.trimStart().length) + words[0]
+    let remaining = text.length,
+      index = 0
+    for (const [i, { row, cells }] of lines.entries()) {
+      letterRows.add(row)
+      const final = i === lines.length - 1
+      const target = (words.slice(index).join('').length * cells.length) / remaining
+      let copy = words[index++] || ''
+      while (
+        index < words.length &&
+        (final ||
+          (words.length - index > lines.length - i - 1 &&
+            Math.abs(target - copy.length - words[index].length) < Math.abs(target - copy.length)))
+      )
+        copy += words[index++]
+      remaining -= cells.length
+      const chars = Array.from(copy)
+      let offset = 0
+      cells.forEach((t, j) => {
+        const end = Math.ceil(((j + 1) * chars.length) / cells.length)
+        const next = chars.slice(offset, end).join('')
+        if (t.data !== next) t.data = next
+        offset = end
+      })
+    }
+    return true
+  }
   // Retain nested animation spans, icon nodes, listeners, and media. Split
   // the new line across existing glyph runs instead of replacing their parent.
   function write(node, value) {
     if (!node || typeof value !== 'string' || node.matches('canvas,img,video,svg')) return
     if (node.querySelector('h1,h2,h3,h4,h5,h6,article,form,canvas,video')) return
-    const text = []
+    const text = [],
+      separators = []
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
     for (let t = walker.nextNode(); t && text.length < 500; t = walker.nextNode()) {
       if (t.parentElement.closest('script,style,svg,noscript,template')) continue
-      if (!originals.has(t)) {
-        if (!t.data.trim()) continue
-        originals.set(t, t.data)
+      if (!originals.has(t)) originals.set(t, t.data)
+      if (!originals.get(t).trim()) {
+        if (text.length) separators.push(t)
+        continue
       }
+      // The new copy contains its own spaces. Keep separator nodes for
+      // restore, but avoid adding spaces inside redistributed words.
+      for (const previous of separators) if (previous.data) previous.data = ''
+      separators.length = 0
       text.push(t)
     }
     if (!text.length) return
@@ -67,6 +156,7 @@ export function installClone(parentOrigin, visuals, assets) {
       text.length > 1 &&
       normalized(first).length > 1 &&
       text.every((t) => normalized(originals.get(t)) === normalized(first))
+    if (!repeat && writeLines(node, text, value)) return
     const glyphs = Array.from(value)
     let offset = 0
     text.forEach((t, index) => {
@@ -292,7 +382,11 @@ export function installClone(parentOrigin, visuals, assets) {
   }
   function applyFields() {
     const { fields: f, slots, edits } = contents
+    letterRows.clear()
+    inspector?.before(contents)
+    const previous = nodes.size
     locate(slots)
+    if (nodes.size !== previous) inspector?.changed()
     try {
       updateVisuals?.(f)
     } catch {}
@@ -301,7 +395,7 @@ export function installClone(parentOrigin, visuals, assets) {
       const el = nodes.get(slot.id)
       if (!el || !el.isConnected) continue
       if (slot.kind === 'image') {
-        showImage(el, slot.field, f, contents.imageEdits?.[slot.id])
+        showImage(el, slot.field, f, contents.layers?.[slot.id]?.image || contents.imageEdits?.[slot.id])
         continue
       }
       const custom = Object.hasOwn(edits, slot.id)
@@ -334,7 +428,9 @@ export function installClone(parentOrigin, visuals, assets) {
       else if (/^©/.test(slot.text)) write(el, '© ' + f.name)
       else if (/\S+@\S+\.\S+/.test(slot.text)) mark(el, 'email', f.email || '')
     }
-    if (!announced && (nodes.size || document.querySelector('[data-normie-field]'))) {
+    const inspected = inspector?.paint()
+    fitLetters()
+    if (!announced && (inspected || nodes.size || document.querySelector('[data-normie-field]'))) {
       announced = true
       notify('ready')
     }
@@ -348,15 +444,28 @@ export function installClone(parentOrigin, visuals, assets) {
   window.addEventListener(
     'message',
     (e) => {
-      if (e.source !== parent || e.origin !== parentOrigin || e.data?.normie !== 'paint') return
+      if (e.source !== parent || e.origin !== parentOrigin) return
+      if (e.data?.normie === 'highlight') {
+        e.stopImmediatePropagation()
+        inspector?.highlight(e.data.id)
+        return
+      }
+      if (e.data?.normie !== 'paint') return
       e.stopImmediatePropagation()
       contents = e.data
       editing = contents.editing
       document.documentElement.toggleAttribute('data-normie-editing', editing)
       refresh()
       if (contents.focus) {
-        const el = nodes.get(contents.focus)
-        el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        const el = inspector?.element(contents.focus) || nodes.get(contents.focus)
+        if (el) {
+          // Keep the first line of a tall layer visible on a short preview.
+          const box = el.getBoundingClientRect()
+          const tall = box.height > innerHeight * 0.7
+          if (!tall || box.top < 0 || box.top > innerHeight * 0.4) {
+            el.scrollIntoView({ block: tall ? 'start' : 'center', behavior: 'smooth' })
+          }
+        }
       }
     },
     true,
@@ -372,6 +481,7 @@ export function installClone(parentOrigin, visuals, assets) {
   window.addEventListener(
     'click',
     (e) => {
+      if (inspector?.click(e)) return
       const nearest = e.target.closest?.('[data-normie-id]')
       const target = nearest?.hasAttribute('data-normie-image')
         ? nearest
@@ -382,7 +492,8 @@ export function installClone(parentOrigin, visuals, assets) {
         e.stopImmediatePropagation()
         notify('select', target.dataset.normieId, target.dataset.normieField)
       } else if (anchor) {
-        const href = anchor.getAttribute('href') || ''
+        const id = inspector?.id(anchor) || anchor.dataset.normieId
+        const href = contents?.layers?.[id]?.href ? '' : anchor.getAttribute('href') || ''
         if (/^#[\w-]+$/.test(href) && document.getElementById(href.slice(1))) return
         if (/^\/#/.test(href) && document.getElementById(href.slice(2))) {
           e.preventDefault()
@@ -391,7 +502,7 @@ export function installClone(parentOrigin, visuals, assets) {
         }
         e.preventDefault()
         e.stopImmediatePropagation()
-        notify('profile', anchor.dataset.normieId, anchor.dataset.normieField)
+        notify('profile', id, anchor.dataset.normieField)
       }
     },
     true,
@@ -409,7 +520,9 @@ export function installClone(parentOrigin, visuals, assets) {
       const style = document.createElement('style')
       style.textContent =
         'svg[data-normie-vector]>:not([data-normie-layer]){display:none!important}' +
-        '[data-normie-hidden]{visibility:hidden!important}form,input,textarea,select,[contenteditable=true]{display:none!important}html[data-normie-editing] :is([data-normie-id],[data-normie-field]):not(canvas):hover{outline:2px solid #ff583c!important;outline-offset:3px;cursor:text!important}html[data-normie-editing] [data-normie-id][data-normie-image]:hover{cursor:pointer!important}'
+        '[data-normie-hidden]{visibility:hidden!important}form,input,textarea,select,[contenteditable=true]{display:none!important}' +
+        'html[data-normie-editing] [data-normie-hover]{outline:2px dashed #ff583c!important;outline-offset:-2px!important;cursor:pointer!important}' +
+        'html[data-normie-editing] [data-normie-selected]{outline:2px solid #ff583c!important;outline-offset:-2px!important;scroll-margin-top:min(72px,22vh)!important}'
       document.head.append(style)
       observe()
       // Keep lazy assets available while the editor or portfolio is open.

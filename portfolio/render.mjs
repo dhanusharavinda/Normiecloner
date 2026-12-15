@@ -1,5 +1,6 @@
 import { link } from './model.mjs'
 import { hasScene, layoutCSS, measuredIntro, visualOrder } from './layout.mjs'
+import { cleanTemplateEdits, templateParts } from './template-model.mjs'
 
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 export function escape(text) {
@@ -10,6 +11,27 @@ const type = {
   sans: 'Arial, sans-serif',
   serif: 'Georgia, serif',
   mono: 'Consolas, monospace',
+}
+function templateStyles(edits) {
+  const rules = []
+  for (const [id, style] of Object.entries(cleanTemplateEdits(edits))) {
+    const declarations = []
+    const set = (key, value) => declarations.push(key + ':' + value + '!important')
+    if (style.font) set('font-family', type[style.font])
+    if (style.size) set('font-size', style.size + 'px')
+    if (style.weight) set('font-weight', style.weight)
+    if (style.align) {
+      set('text-align', style.align)
+      set('margin-inline', { left: '0 auto', center: 'auto', right: 'auto 0' }[style.align])
+    }
+    if (style.color) set('color', style.color)
+    if (style.background) set('background-color', style.background)
+    if (style.padding !== undefined) set('padding-block', style.padding + 'px')
+    if (style.radius !== undefined) set('border-radius', style.radius + 'px')
+    if (style.width) set('width', style.width + '%')
+    if (declarations.length) rules.push(templateParts[id].selector + '{' + declarations.join(';') + '}')
+  }
+  return rules.join('\n')
 }
 export function stylesheet(theme, project) {
   return (
@@ -72,7 +94,8 @@ export function stylesheet(theme, project) {
     @keyframes appear{from{opacity:0;transform:translateY(15px)}}
   }` +
     (project?.layout?.length ? layoutCSS(project) : '') +
-    (project && hasScene(project) ? sceneCSS : '')
+    (project && hasScene(project) ? sceneCSS : '') +
+    (project?.templateEdits ? templateStyles(project.templateEdits) : '')
   )
 }
 
@@ -125,6 +148,9 @@ export function markup(project, preview = false) {
     const element = layout.find((el) => el.field === field)
     return element ? ' data-source="' + escape(element.id) + '"' : ''
   }
+  const edits = project.templateEdits || {}
+  const show = (key) => !edits[key]?.hidden
+  const caption = (key) => escape(edits[key]?.text || templateParts[key].copy)
   const value = (key) => escape(f[key]?.trim())
   const name = value('name') || (preview ? 'Your name' : '')
   const role = value('role') || (preview ? 'Your target role' : '')
@@ -133,21 +159,22 @@ export function markup(project, preview = false) {
     value('bio') ||
     (preview ? 'Introduce yourself in a sentence or two. Include the kind of work you want to do next.' : '')
   const picture = (key, alt, style = '') =>
-    f[key] ? `<img${source(key)} class="${style}" alt="${alt}" src="${escape(f[key])}">` : ''
+    show(key) && f[key] ? `<img${source(key)} class="${style}" alt="${alt}" src="${escape(f[key])}">` : ''
   const portrait = picture('portrait', name, t.motion === 'webgl' ? '' : 'heroArt')
   const art =
     (portrait && t.motion === 'webgl'
       ? '<figure class="heroArt hologram">' + portrait + '</figure>'
       : portrait) ||
-    (['webgl', 'ambient'].includes(t.motion)
+    (show('portrait') && ['webgl', 'ambient'].includes(t.motion)
       ? `<canvas${source('portrait')} class="heroArt" aria-hidden="true" width="640" height="640" data-mode="${t.motion}" data-color="${t.accent}"></canvas>`
       : '')
-  const contact = value('email')
-    ? `<a${source('email')} href="mailto:${encodeURIComponent(f.email.trim())}">${value('email')}</a>`
-    : ''
-  const anchor = (key, label) =>
-    link(f[key])
-      ? `<a${source(key)} target="_blank" rel="noopener noreferrer" href="${escape(link(f[key]))}">${label} ↗</a>`
+  const contact =
+    show('email') && value('email')
+      ? `<a${source('email')} href="mailto:${encodeURIComponent(f.email.trim())}">${value('email')}</a>`
+      : ''
+  const anchor = (key, part = key) =>
+    show(part) && link(f[key])
+      ? `<a${source(key)} target="_blank" rel="noopener noreferrer" href="${escape(link(f[key]))}">${caption(part)} ↗</a>`
       : ''
   const card = (n) =>
     ['photo', 'title', 'body']
@@ -155,43 +182,64 @@ export function markup(project, preview = false) {
       .find((key) => layout.some((el) => el.field === key)) || 'title' + n
   const projects = (mapped ? visualOrder(layout, [card(1), card(2)]).map((key) => key.at(-1)) : [1, 2])
     .map((n) => {
-      const title = value('title' + n)
-      const description = value('body' + n)
-      const image = picture('photo' + n, value('alt' + n))
-      const url = anchor('link' + n, 'View project')
-      if (!title && !description && !image && !url) return ''
+      if (!show('project' + n)) return ''
+      const title = show('title' + n) && value('title' + n)
+      const description = show('body' + n) && value('body' + n)
       const content = arranged({
-        ['photo' + n]: image,
-        ['title' + n]: `<h3${source('title' + n)}>${title}</h3>`,
-        ['body' + n]: `<p${source('body' + n)}>${description}</p>`,
-        ['link' + n]: url,
+        ['photo' + n]: picture('photo' + n, value('alt' + n)),
+        ['title' + n]: title && `<h3${source('title' + n)}>${title}</h3>`,
+        ['body' + n]: description && `<p${source('body' + n)}>${description}</p>`,
+        ['link' + n]: anchor('link' + n),
       })
-      return `<article data-number="${n}">${content}</article>`
+      return content ? `<article data-number="${n}">${content}</article>` : ''
     })
     .join('')
-  const detail = (key, title) =>
+  const heading = (key) => (show(key) ? `<h2>${caption(key)}</h2>` : '')
+  const detail = (key) =>
+    show(key + 'Block') &&
+    show(key) &&
     value(key) &&
-    `<section class="detail ${key}"><h2>${title}</h2><p${source(key)}>${value(key)}</p></section>`
-  const summary = bio ? `<p${source('bio')}>${bio}</p>` : ''
-  const label = role && role !== headline ? `<span class="role"${source('role')}>${role}</span>` : ''
-  const title = `<h1${source('headline')}>${headline}</h1>`
+    `<section class="detail ${key}">${heading(key + 'Heading')}<p${source(key)}>${value(key)}</p></section>`
+  const summary = show('bio') && bio ? `<p${source('bio')}>${bio}</p>` : ''
+  const label =
+    show('role') && role && role !== headline ? `<span class="role"${source('role')}>${role}</span>` : ''
+  const title = show('headline') ? `<h1${source('headline')}>${headline}</h1>` : ''
   const lead = label + title
+  const intro = (content) => show('intro') && content && `<section class="intro">${content}</section>`
+  const leadContent = lead + (t.layout === 'grid' ? '' : summary)
+  const projectHeading = show('section')
+    ? `<h2${source('section')}>${value('section') || 'Selected work'}</h2>`
+    : ''
+  const contacts = arranged({ email: contact, profile: anchor('profile') })
   const blocks = {
-    intro: `<section class="intro"><div>${lead}${t.layout === 'grid' ? '' : summary}</div>${t.layout === 'grid' ? summary : ''}${art}</section>`,
+    intro: intro(
+      (leadContent ? `<div>${leadContent}</div>` : '') + (t.layout === 'grid' ? summary : '') + art,
+    ),
     projects:
+      show('projects') &&
       projects &&
-      `<section class="projects"><h2${source('section')}>${value('section') || 'Selected work'}</h2><div class="work">${projects}</div></section>`,
-    skills: detail('skills', 'Skills'),
-    education: detail('education', 'Education'),
-    experience: detail('experience', 'Experience'),
+      `<section class="projects">${projectHeading}<div class="work">${projects}</div></section>`,
+    skills: detail('skills'),
+    education: detail('education'),
+    experience: detail('experience'),
     contact:
-      (contact || link(f.profile)) &&
-      `<section class="contact"><h2>Get in touch</h2>${arranged({ email: contact, profile: anchor('profile', 'Profile') })}</section>`,
+      show('contactBlock') &&
+      contacts &&
+      `<section class="contact">${heading('contactHeading')}${contacts}</section>`,
   }
-  const header = `<strong${source('name')}>${name}</strong>`
-  const contactLink = contact ? '<a href="#contact">Contact</a>' : ''
+  const headerName = show('name') ? `<strong${source('name')}>${name}</strong>` : ''
+  const contactLink =
+    show('headerContact') && blocks.contact ? `<a href="#contact">${caption('headerContact')}</a>` : ''
+  const nav = scene ? anchor('profile', 'headerProfile') + contactLink : contactLink
+  const header =
+    show('header') && (headerName || nav)
+      ? `<header>${headerName}${scene && nav ? '<nav>' + nav + '</nav>' : nav}</header>`
+      : ''
+  const footerName = show('footerName') ? `<span>${name}</span>` : ''
   const sections = () =>
-    t.order.map((key) => blocks[key]?.replace('<section ', '<section id="' + key + '" ') || '').join('')
+    t.order
+      .map((key) => (blocks[key] ? blocks[key].replace('<section ', '<section id="' + key + '" ') : ''))
+      .join('')
   if (scene) {
     const links = t.order.filter((key) => key !== 'intro' && blocks[key])
     const labels = {
@@ -206,16 +254,28 @@ export function markup(project, preview = false) {
     const jump = target
       ? `<a href="#${target}">${target === 'contact' ? 'Get in touch' : 'View ' + labels[target].toLowerCase()} ↓</a>`
       : ''
-    blocks.intro = `<section class="intro"><div class="lead">${lead}${summary}${jump}</div><div class="room"><canvas${source('portrait')} data-portrait data-name="${name}" data-color="${t.accent}" data-ink="${t.ink}" data-photo="${value('portrait')}" aria-label="Animated portrait of ${name}"></canvas></div></section><nav class="timeline" aria-label="Portfolio sections"><a href="#intro">Intro</a>${timeline}</nav>`
-    return `<main class="scene" style="--ink:${t.ink};--paper:${t.background}"><header>${header}<nav>${anchor('profile', 'Profile')}${contactLink}</nav></header>${sections()}<footer>${name}<a href="#intro">Back to top ↑</a></footer></main>`
+    const room = show('portrait')
+      ? `<div class="room"><canvas${source('portrait')} data-portrait data-name="${name}" data-color="${t.accent}" data-ink="${t.ink}" data-photo="${value('portrait')}" aria-label="Animated portrait of ${name}"></canvas></div>`
+      : ''
+    blocks.intro =
+      show('intro') &&
+      (lead || summary || room) &&
+      `<section class="intro"><div class="lead">${lead}${summary}${jump}</div>${room}</section><nav class="timeline" aria-label="Portfolio sections"><a href="#intro">Intro</a>${timeline}</nav>`
+    const back = blocks.intro && show('back') ? `<a href="#intro">${caption('back')}</a>` : ''
+    const footer = show('footer') && (footerName || back) ? `<footer>${footerName}${back}</footer>` : ''
+    return `<main class="scene" style="--ink:${t.ink};--paper:${t.background}">${header}${sections()}${footer}</main>`
   }
   if (measuredIntro(project)) {
     const content = arranged({ role: label, headline: title, bio: summary, portrait: art })
-    blocks.intro = `<section class="intro measured">${content}</section>`
+    blocks.intro = show('intro') && content && `<section class="intro measured">${content}</section>`
   }
-  return `<main class="${layout.length ? 'mapped ' : ''}${t.layout} ${t.align} ${t.motion}"><header>${header}${contactLink}</header>${sections()}<footer>${name}${mapped ? '' : anchor('profile', 'Profile')}</footer></main>`
+  const footerContent = footerName + (mapped ? '' : anchor('profile', 'footerProfile'))
+  const footer = show('footer') && footerContent ? `<footer>${footerContent}</footer>` : ''
+  return `<main class="${layout.length ? 'mapped ' : ''}${t.layout} ${t.align} ${t.motion}">${header}${sections()}${footer}</main>`
 }
 
 export function renderPage(project, script = '') {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape([project.fields.name, project.fields.role].filter(Boolean).join(' | '))}</title><style>${stylesheet(project.theme, project)}</style></head><body>${markup(project)}${script ? '<script>' + script + '</script>' : ''}</body></html>`
+  const role =
+    project.templateEdits?.role?.hidden || project.templateEdits?.intro?.hidden ? '' : project.fields.role
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape([project.fields.name, role].filter(Boolean).join(' | '))}</title><style>${stylesheet(project.theme, project)}</style></head><body>${markup(project)}${script ? '<script>' + script + '</script>' : ''}</body></html>`
 }

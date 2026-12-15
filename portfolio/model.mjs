@@ -1,4 +1,6 @@
 import { cleanLayout } from './layout.mjs'
+import { cleanLayers } from './layers.mjs'
+import { cleanTemplateEdits } from './template-model.mjs'
 export const limits = {
   name: 120,
   role: 120,
@@ -94,7 +96,7 @@ const photos = ['photo1', 'photo2', 'portrait']
 
 // Keep shared profile photos and individual replacements within the same
 // publication budget. References to an existing photo do not add another copy.
-export function checkImages(fields, imageEdits = {}) {
+export function checkImages(fields, imageEdits = {}, layers = {}) {
   let total = 0
   function count(image) {
     if (
@@ -111,6 +113,10 @@ export function checkImages(fields, imageEdits = {}) {
   for (const [id, value] of Object.entries(imageEdits)) {
     if (!/^e(?:[1-9]\d?|100)$/.test(id)) throw Error('Invalid image selection.')
     if (!photos.includes(value) && value !== 'hide' && value !== 'original') count(value)
+  }
+  for (const layer of Object.values(layers)) {
+    if (layer.image !== undefined && !photos.includes(layer.image) && layer.image !== 'hide')
+      count(layer.image)
   }
 }
 
@@ -136,6 +142,7 @@ export function cleanProject(project) {
     result.generation = project.generation
   if (result.generation && project.clone === true) {
     result.clone = true
+    if (project.layers) result.layers = cleanLayers(project.layers)
     result.imageEdits = { ...project.imageEdits }
     result.edits = {}
     for (const [id, value] of Object.entries(project.edits || {})) {
@@ -145,6 +152,7 @@ export function cleanProject(project) {
       result.edits[id] = value
     }
   }
-  checkImages(fields, result.imageEdits)
+  if (!result.clone && project.templateEdits) result.templateEdits = cleanTemplateEdits(project.templateEdits)
+  checkImages(fields, result.imageEdits, result.layers)
   return result
 }
