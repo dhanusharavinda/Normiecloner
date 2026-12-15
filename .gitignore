@@ -15,6 +15,7 @@ Thumbs.db
 *.local.json
 *.pem
 *.key
+*.dpapi
 *.pfx
 *.p12
 .npmrc

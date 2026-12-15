@@ -4,7 +4,8 @@ import {PNG} from 'pngjs'
 import fs from 'node:fs'
 const base=process.env.PREVIEW_URL||'http://127.0.0.1:3000'
 const playback=fs.existsSync('capture.json')
-const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge'})
+const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='OPENAI_API_KEY'))
+const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge',env})
 try{
  const results=[]
  for(const f of fs.readdirSync('reference')){

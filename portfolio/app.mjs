@@ -638,6 +638,7 @@ async function match() {
     await follow(
       await api('import', {
         sourceId: source.id,
+        provider: user.ai,
         requestId: crypto.randomUUID(),
         text: $('resume').value.trim(),
         round: interview?.round,
@@ -790,12 +791,15 @@ async function init() {
   user = me
   $('brand').href = user.hosted ? '/studio' : '/start'
   $('logout').hidden = !user.hosted
+  if (user.ai === 'openai') $('create').textContent = 'Match with OpenAI'
   $('provider').textContent =
     user.ai === 'ollama'
       ? 'AI runs on the Normie server with Ollama.'
       : user.ai
         ? 'We send résumé excerpts, design labels and your answers to OpenAI. Abuse monitoring logs may retain data for up to 30 days.'
-        : 'AI is not configured on this server. Matching is unavailable.'
+        : user.hosted
+          ? 'AI is not configured on this server. Matching is unavailable.'
+          : 'Run Connect OpenAI.cmd in your Normie folder, then refresh Studio.'
   key = 'normie-studio-v1-' + user.owner
   site = me.site
   const incoming = sessionStorage.getItem('normieReference')

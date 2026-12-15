@@ -7,6 +7,8 @@ set "TEMP=%TMP%"
 set "npm_config_cache=%CD%\work\npm-cache"
 set "NEXT_TELEMETRY_DISABLED=1"
 set "LOCAL_QA_TEST=0"
+setlocal
+set "OPENAI_API_KEY="
 curl.exe -fsS http://127.0.0.1:4177/normie.svg >nul 2>nul
 if not errorlevel 1 (
   start "" http://127.0.0.1:4177/
@@ -19,6 +21,7 @@ if not exist "node_modules\pdfjs-dist\build\pdf.min.mjs" (
 node setup.mjs
 if errorlevel 1 goto fail
 start "" /min cmd /c "timeout /t 2 >nul & start http://127.0.0.1:4177/"
+endlocal
 node server.mjs
 if errorlevel 1 goto fail
 exit /b 0

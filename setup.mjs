@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { needsChromiumInstall } from './browser.mjs'
+import { needsChromiumInstall, withoutOpenAIKey } from './browser.mjs'
 
 const work = join(import.meta.dirname, 'work')
 const runtime = join(work, 'quality-runtime')
@@ -28,7 +28,7 @@ if (
   const args = ['ci', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline']
   const windows = process.platform === 'win32'
   const env = {
-    ...process.env,
+    ...withoutOpenAIKey(),
     TEMP: work,
     TMP: work,
     TMPDIR: work,
@@ -55,7 +55,7 @@ if (needsChromiumInstall) {
   const result = spawnSync(process.execPath, [cli, 'install', 'chromium', '--no-shell'], {
     stdio: 'inherit',
     windowsHide: true,
-    env: { ...process.env, TEMP: work, TMP: work, TMPDIR: work },
+    env: { ...withoutOpenAIKey(), TEMP: work, TMP: work, TMPDIR: work },
   })
   if (result.error) throw result.error
   if (result.status !== 0) process.exit(result.status || 1)

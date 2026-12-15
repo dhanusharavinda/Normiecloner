@@ -112,6 +112,35 @@ async function studio(t, { read = async () => design, match = mapper } = {}) {
   return { origin, api, account }
 }
 
+test('a stale local-AI tab cannot send résumé text to a newly configured OpenAI provider', async (t) => {
+  const previous = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = 'synthetic-server-token'
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = previous
+  })
+  const { account } = await studio(t, { match: null })
+  const client = await account()
+  const me = await client.request('me')
+  assert.equal(me.ai, 'openai')
+  assert.doesNotMatch(JSON.stringify(me), /synthetic-server-token/)
+  const { id } = await client.run('prepare', { template: 0 }, 'ready')
+  for (const provider of ['ollama', undefined]) {
+    const result = await client.request(
+      'import',
+      {
+        requestId: randomUUID(),
+        text: 'Example Person',
+        sourceId: id,
+        provider,
+      },
+      409,
+    )
+    assert.match(result.error, /provider changed/)
+  }
+  assert.equal((await client.request('me')).remaining, 10)
+})
+
 test('50 users share one capture while their queued matches, jobs and credits stay private', async (t) => {
   const capture = Promise.withResolvers()
   const matching = Promise.withResolvers()

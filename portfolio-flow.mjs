@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { captureQueue, createQueue } from './queue.mjs'
 import { templates, cleanProject } from './portfolio/model.mjs'
 import { personalize } from './portfolio-ai.mjs'
+import { studioProvider } from './studio-provider.mjs'
 import { templateSource } from './portfolio-source.mjs'
 import { mappedLayout } from './portfolio/layout.mjs'
 
@@ -49,12 +50,9 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month 
   const sources = new Map(),
     jobs = new Map(),
     readDesign = designs(read)
-  const localModel =
-    process.env.NORMIE_OLLAMA_MODEL?.trim() ||
-    (!hosted && !process.env.OPENAI_API_KEY?.trim() ? 'qwen3.5:9b' : '')
-  const ai = localModel ? 'ollama' : process.env.OPENAI_API_KEY?.trim() || mapper ? 'openai' : ''
-  const match = mapper || ((request) => personalize(request, { ollamaModel: localModel }))
-  const queue = createQueue(localModel && !mapper ? 1 : 3)
+  const provider = () => (mapper ? { id: 'openai' } : studioProvider(hosted))
+  const openAIQueue = createQueue(3)
+  const localQueue = createQueue(1)
   const expiry = setInterval(() => {
     for (const [owner, job] of jobs) if (job.expires < Date.now()) jobs.delete(owner)
     for (const [owner, source] of sources)
@@ -83,7 +81,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month 
           stage === 'prepare'
             ? 'The clone could not be verified. Check the URL or choose a different saved build. No credit used.'
             : error.status === 503
-              ? !hosted && localModel
+              ? !hosted && provider().id === 'ollama'
                 ? 'Start Ollama with the configured model and retry. Your résumé is still here.'
                 : 'AI matching is unavailable. Check the server model configuration.'
               : error.status === 429
@@ -137,7 +135,13 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month 
     const source = sources.get(owner)
     if (!source || source.id !== body.sourceId || source.expires < Date.now())
       fail(409, 'Prepare the clone or template again before matching.')
-    if (!ai) fail(503, 'AI matching needs a configured server model.')
+    const ai = provider()
+    if (!ai.id) fail(503, 'AI matching needs a configured server model.')
+    if (!mapper && (body.provider !== ai.id || (source.provider && source.provider !== ai.id)))
+      fail(409, 'The AI provider changed. Refresh Studio to review where your data will be sent.')
+    source.provider = ai.id
+    const queue = ai.id === 'ollama' ? localQueue : openAIQueue
+    const match = mapper || (async (request) => personalize(request, await ai.options()))
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     if (!text || text.length > 9000) fail(400, 'Add a résumé excerpt of up to 9,000 characters.')
     const questions = source.questions || []
@@ -213,5 +217,13 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month 
       },
     )
   }
-  return { ai, jobs, prepare, generate, close: () => clearInterval(expiry) }
+  return {
+    get ai() {
+      return provider().id
+    },
+    jobs,
+    prepare,
+    generate,
+    close: () => clearInterval(expiry),
+  }
 }
