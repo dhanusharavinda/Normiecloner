@@ -1,4 +1,4 @@
-import { limits, preset, templates, cleanProject } from './model.mjs'
+import { limits, preset, templates, cleanProject, checkImages } from './model.mjs'
 import { animatePortrait } from './portrait.mjs'
 import { mountClone } from './clone-view.mjs'
 import { hasScene } from './layout.mjs'
@@ -227,22 +227,46 @@ function releaseClone() {
   player = playback = null
   picking = false
 }
+function showImageChoice(slot) {
+  const choice = project.imageEdits?.[slot.id] || ''
+  const upload = choice.startsWith('data:image/jpeg;base64,')
+  const key = choice || slot.field
+  const value = upload ? choice : project.fields[key]
+  const thumb = $('imageThumb')
+  thumb.hidden = !value?.startsWith('data:image/jpeg;base64,')
+  if (thumb.hidden) thumb.removeAttribute('src')
+  else if (thumb.getAttribute('src') !== value) thumb.src = value
+  $('imageField').querySelector('[value=uploaded]').hidden = !upload
+  $('imageField').querySelector('[value=original]').hidden = !slot.field
+  $('imageField').value = upload ? 'uploaded' : choice
+  $('resetImage').disabled = !choice
+  $('binding').textContent = upload
+    ? 'Only this image has changed.'
+    : choice === 'hide'
+      ? 'Hidden. You can still select it from the list.'
+      : controls.has(key)
+        ? thumb.hidden
+          ? 'Add the linked photo in your details or upload here.'
+          : 'Linked to your ' + (key === 'portrait' ? 'portrait.' : 'project photo.')
+        : 'Showing the original image.'
+}
 function editTarget(slot, managed) {
   if (!project.clone || !canEdit() || busy) return
   if ($('content').hidden) tab('content')
   managed ||= slot?.managed
-  const image = slot?.kind === 'image' && !managed
+  const image = slot?.kind === 'image'
   $('imageChoice').hidden = !image
-  $('imageField').value = image ? project.imageEdits?.[slot.id] || '' : ''
-  const field = managed || $('imageField').value || slot?.field
+  const field = managed || slot?.field
   const control = controls.get(field)
   $('element').value = slot?.id || ''
   const custom = slot && !managed && ['text', 'link'].includes(slot.kind) && slot.tag !== 'svg'
   $('customCopy').hidden = !custom
   $('binding').textContent = control ? 'Linked to ' + (labels[field] || 'your image') + '.' : ''
   if (custom) $('replacement').value = project.edits[slot.id] ?? project.fields[field] ?? slot.text
-  if (image && !control) {
-    $('imageField').focus()
+  if (image) {
+    showImageChoice(slot)
+    $('imageUpload').focus({ preventScroll: true })
+    $('elementEditor').scrollIntoView({ block: 'nearest' })
   } else if (control && !(slot && Object.hasOwn(project.edits, slot.id))) {
     const details = control.closest('details')
     if (details) details.open = true
@@ -258,16 +282,36 @@ $('element').onchange = () => {
   if (slot) player?.focus(slot.id)
   editTarget(slot)
 }
-$('imageField').onchange = () => {
-  const id = $('element').value
-  if (!id || !project.clone) return
+function setImage(id, value) {
+  if (!project.clone || !playback?.slots?.some((s) => s.kind === 'image' && s.id === id)) return
+  const next = { ...project.imageEdits }
+  if (value) next[id] = value
+  else delete next[id]
+  checkImages(project.fields, next)
   record()
-  project.imageEdits ||= {}
-  const field = $('imageField').value
-  if (field) project.imageEdits[id] = field
-  else delete project.imageEdits[id]
+  project.imageEdits = next
   changed()
-  editTarget(playback.slots.find((s) => s.id === id))
+}
+$('imageField').onchange = () => setImage($('element').value, $('imageField').value)
+$('resetImage').onclick = () => setImage($('element').value, '')
+$('imageUpload').onchange = async () => {
+  const picker = $('imageUpload')
+  const file = picker.files[0]
+  const id = $('element').value
+  const current = project
+  if (!file || !id || filePending) return
+  picker.disabled = filePending = true
+  price()
+  try {
+    const data = await imageData(file)
+    if (current === project) setImage(id, data)
+  } catch (err) {
+    error(err)
+  } finally {
+    picker.value = ''
+    picker.disabled = filePending = false
+    price()
+  }
 }
 $('replacement').oninput = () => {
   const id = $('element').value
@@ -290,7 +334,7 @@ function displayClone() {
   if (playback?.id === id) {
     player?.paint(project, picking)
     const slot = playback.slots?.find((s) => s.id === $('element').value)
-    if (slot?.kind === 'image') $('imageField').value = project.imageEdits?.[slot.id] || ''
+    if (slot?.kind === 'image') showImageChoice(slot)
     else if (slot && document.activeElement !== $('replacement'))
       $('replacement').value = project.edits[slot.id] ?? project.fields[slot.field] ?? slot.text
     return
@@ -307,11 +351,22 @@ function displayClone() {
     .then((descriptor) => {
       if (playback !== current) return
       current.slots = descriptor.slots
+      const images = document.createElement('optgroup')
+      images.label = 'Images and backgrounds'
       for (const slot of current.slots) {
         if (!slot.selector || slot.kind === 'canvas') continue
+        if (slot.kind === 'image') {
+          const label = slot.tag === 'img' ? 'Image' : slot.tag === 'svg' ? 'Illustration' : 'Background'
+          const title = slot.text || slot.section
+          images.append(
+            new Option(label + ' ' + (images.childElementCount + 1) + ' · ' + title.slice(0, 52), slot.id),
+          )
+          continue
+        }
         const title = slot.text || slot.field || slot.kind
         $('element').add(new Option(slot.section + ' · ' + title.slice(0, 64), slot.id))
       }
+      if (images.childElementCount) $('element').firstElementChild.after(images)
       player = mountClone($('cloneView'), descriptor, {
         select: editTarget,
         warn: (message) => note(message, true),
@@ -342,7 +397,7 @@ function paint() {
     : !f.headline?.trim()
       ? 'What should someone remember about your work?'
       : view.clone
-        ? 'Select text in the preview to edit it. Check the original images and text before publishing.'
+        ? 'Replace the original photos and review the text before publishing.'
         : 'Only filled fields will appear on your site.'
   cancelAnimationFrame(renderFrame)
   $('elementEditor').hidden = !view.clone
@@ -438,6 +493,7 @@ function upload(parent, field, labelText) {
     picker.disabled = true
     try {
       const data = await imageData(picker.files[0])
+      checkImages({ ...project.fields, [field]: data }, project.imageEdits)
       record()
       project.fields[field] = data
       remove.hidden = false
@@ -593,7 +649,15 @@ function price() {
       : canEdit()
         ? 'Live preview'
         : 'Template preview'
-  if (step === 'interview') $('next').disabled = busy || !$('answer').value.trim()
+  if (step === 'interview' && interview) {
+    const last = questionIndex + 1 === interview.questions.length
+    const empty = !$('answer').value.trim()
+    const required = ['name', 'headline'].includes(interview.questions[questionIndex].field)
+    $('next').disabled = busy || (empty && (required || !last))
+    $('next').textContent = last ? (empty && !required ? 'Skip and finish' : 'Finish portfolio') : 'Continue'
+    $('skip').hidden = required || (last && empty)
+    $('backQuestion').hidden = questionIndex === 0
+  }
 }
 function show(next) {
   step = next
@@ -685,8 +749,12 @@ function ask() {
   $('step').textContent = 'Question ' + (questionIndex + 1) + ' of ' + questions.length
   $('prompt').textContent = item.question
   $('answer').value = answers[questionIndex] || ''
-  $('skip').hidden = ['name', 'headline'].includes(item.field)
-  $('next').textContent = questionIndex + 1 === questions.length ? 'Finish portfolio' : 'Continue'
+  $('answer').placeholder = ['link1', 'link2', 'profile'].includes(item.field)
+    ? 'https://…'
+    : item.field === 'email'
+      ? 'Public email address'
+      : 'Text to show on your portfolio'
+  $('answer').maxLength = limits[item.field] || 600
   show('interview')
   requestAnimationFrame(() => $('answer').focus())
 }
@@ -793,9 +861,25 @@ async function match() {
   })
 }
 function answer(value) {
+  const { field } = interview.questions[questionIndex]
+  if (value) {
+    try {
+      cleanProject({ fields: { [field]: value } })
+    } catch (err) {
+      error(err)
+      $('answer').focus()
+      return
+    }
+  }
   answers[questionIndex] = value
   if (questionIndex + 1 === interview.questions.length) return match()
   questionIndex++
+  ask()
+}
+$('backQuestion').onclick = () => {
+  if (questionIndex === 0 || busy) return
+  answers[questionIndex] = $('answer').value
+  questionIndex--
   ask()
 }
 $('skip').onclick = () => answer('')

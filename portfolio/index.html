@@ -99,6 +99,7 @@
                 ></textarea>
                 <button type="submit" class="primary" id="next">Continue</button>
                 <button type="button" class="quiet" id="skip">Leave this out</button>
+                <button type="button" class="quiet" id="backQuestion" hidden>Previous question</button>
               </div>
               <div id="complete" hidden>
                 <h2>Your portfolio is ready</h2>
@@ -119,18 +120,27 @@
             <p id="questions"></p>
             <div id="elementEditor" hidden>
               <strong>On the original page</strong>
-              <p>Click text or an image in the preview, or choose it below.</p>
+              <p>Click text or a photo to edit it. Use the list for backgrounds and hidden images.</p>
               <select id="element" aria-label="Page element"></select>
-              <label id="imageChoice" hidden
-                >Image to show
+              <div id="imageChoice" hidden>
+                <label for="imageUpload" class="upload">
+                  <img id="imageThumb" alt="" hidden />
+                  <strong>Replace this image</strong>
+                  <span>Choose a JPEG, PNG or WebP up to 10 MB</span>
+                  <input id="imageUpload" type="file" accept="image/jpeg,image/webp,image/png" />
+                </label>
+                <label for="imageField">Image to show</label>
                 <select id="imageField">
                   <option value="">Default</option>
+                  <option value="uploaded" disabled hidden>This upload</option>
+                  <option value="original">Original image</option>
                   <option value="portrait">My portrait</option>
                   <option value="photo1">First project photo</option>
                   <option value="photo2">Second project photo</option>
                   <option value="hide">Hide this image</option>
                 </select>
-              </label>
+                <button type="button" class="quiet" id="resetImage">Reset this image</button>
+              </div>
               <div id="customCopy" hidden>
                 <label for="replacement">Edit this text</label>
                 <textarea id="replacement" maxlength="2000" rows="3"></textarea>

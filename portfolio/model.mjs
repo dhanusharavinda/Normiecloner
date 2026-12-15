@@ -90,6 +90,30 @@ export function cleanTheme(raw = {}) {
   return theme
 }
 
+const photos = ['photo1', 'photo2', 'portrait']
+
+// Keep shared profile photos and individual replacements within the same
+// publication budget. References to an existing photo do not add another copy.
+export function checkImages(fields, imageEdits = {}) {
+  let total = 0
+  function count(image) {
+    if (
+      typeof image !== 'string' ||
+      image.length > 450000 ||
+      !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(image)
+    )
+      throw Error('Choose a smaller image and try again.')
+    total += image.length
+    if (total > 1350000)
+      throw Error('Image limit reached. Use a smaller file, reuse a project photo or reset another image.')
+  }
+  for (const key of photos) if (fields?.[key]) count(fields[key])
+  for (const [id, value] of Object.entries(imageEdits)) {
+    if (!/^e(?:[1-9]\d?|100)$/.test(id)) throw Error('Invalid image selection.')
+    if (!photos.includes(value) && value !== 'hide' && value !== 'original') count(value)
+  }
+}
+
 export function cleanProject(project) {
   const fields = {}
   for (const [key, max] of Object.entries(limits)) {
@@ -104,17 +128,7 @@ export function cleanProject(project) {
       throw Error('Check your email address.')
     fields[key] = text
   }
-  for (const key of ['photo1', 'photo2', 'portrait']) {
-    const image = project.fields?.[key]
-    if (!image) continue
-    if (
-      typeof image !== 'string' ||
-      image.length > 450000 ||
-      !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(image)
-    )
-      throw Error('Choose a smaller image and try again.')
-    fields[key] = image
-  }
+  for (const key of photos) if (project.fields?.[key]) fields[key] = project.fields[key]
   const result = { fields, theme: cleanTheme(project.theme) }
   const layout = cleanLayout(project.layout)
   if (layout.length) result.layout = layout
@@ -122,12 +136,7 @@ export function cleanProject(project) {
     result.generation = project.generation
   if (result.generation && project.clone === true) {
     result.clone = true
-    result.imageEdits = {}
-    for (const [id, field] of Object.entries(project.imageEdits || {})) {
-      if (!/^e(?:[1-9]\d?|100)$/.test(id) || !['portrait', 'photo1', 'photo2', 'hide'].includes(field))
-        throw Error('Invalid image selection.')
-      result.imageEdits[id] = field
-    }
+    result.imageEdits = { ...project.imageEdits }
     result.edits = {}
     for (const [id, value] of Object.entries(project.edits || {})) {
       if (!/^e(?:[1-9]\d?|100)$/.test(id) || typeof value !== 'string') throw Error('Invalid element edit.')
@@ -136,5 +145,6 @@ export function cleanProject(project) {
       result.edits[id] = value
     }
   }
+  checkImages(fields, result.imageEdits)
   return result
 }

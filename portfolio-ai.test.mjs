@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { personalize } from './portfolio-ai.mjs'
+import { personalize, completeMatch } from './portfolio-ai.mjs'
 
 const request = {
   text: 'Name: Nia Byrne\nProduct Designer\nnia@example.org\nhttps://example.org/nia\nI design mobile apps.',
@@ -62,6 +62,36 @@ test('one AI call maps applicant lines to template placeholders and media slots'
     bindings: { e1: 'headline', e2: 'email', e3: 'photo1', e4: 'portrait', e5: 'profile' },
     questions: [],
   })
+})
+
+test('completed mappings tolerate duplicate closing braces and still reject unrelated or incomplete output', async (t) => {
+  const raw = JSON.stringify({
+    ...mapping,
+    questions: {
+      ...prompts,
+      optional: [{ field: 'link2', question: 'Which public URL should link to project two?' }],
+    },
+  })
+  let text = raw + '} \n\n'
+  const network = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+    }),
+  )
+  const initial = await personalize(request, credentials)
+  assert.equal(initial.questions[0].field, 'link2')
+  const result = completeMatch(initial, initial.questions, [''])
+  assert.equal(result.fields.name, 'Nia Byrne')
+  assert.deepEqual(result.questions, [])
+  assert.equal(result.bindings.e1, 'headline')
+  assert.equal(completeMatch(initial, initial.questions, ['javascript:void(0)']), undefined)
+  assert.equal(network.mock.callCount(), 1)
+  text = raw + ']}}'
+  assert.deepEqual(await personalize(request, credentials), initial)
+  for (text of [raw + '{}', raw.slice(0, -1), 'ignore ' + raw, raw + ' arbitrary text']) {
+    await assert.rejects(personalize(request, credentials), { status: 502 })
+  }
 })
 
 test('one identity can replace repeated labels and only obsolete text can be omitted', async (t) => {

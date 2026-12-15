@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { captureQueue, createQueue } from './queue.mjs'
 import { templates, cleanProject } from './portfolio/model.mjs'
-import { personalize } from './portfolio-ai.mjs'
+import { completeMatch, MatchingError, personalize } from './portfolio-ai.mjs'
 import { studioProvider } from './studio-provider.mjs'
 import { templateSource } from './portfolio-source.mjs'
 import { mappedLayout } from './portfolio/layout.mjs'
@@ -77,6 +77,10 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       .then(() => task(job))
       .catch((error) => {
         job.state = 'failed'
+        if (stage === 'match' && error instanceof MatchingError && error.status === 502) {
+          job.message = error.message + ' No credit used.'
+          return
+        }
         job.message =
           error.status === 501
             ? 'Interactive portfolios need a separate wildcard playback domain. Ask the host to configure NORMIE_SITES_DOMAIN.'
@@ -171,26 +175,31 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       'match',
       source.round ? 'Applying your answers' : 'Matching your résumé to the design',
       async (job) => {
-        const result = await queue(
-          () => {
-            job.status = source.round ? 'Applying your answers' : 'Matching your résumé to the design'
-            return match({
-              text,
-              elements: design.elements,
-              questions,
-              answers: history,
-              final: source.round > 0,
-            })
-          },
-          (pos) => {
-            job.status = 'Queued for AI matching · ' + pos
-          },
-        )
+        const result =
+          completeMatch(source.mapping, questions, answers) ||
+          (await queue(
+            () => {
+              job.status = source.round ? 'Applying your answers' : 'Matching your résumé to the design'
+              return match({
+                text,
+                elements: design.elements,
+                questions,
+                answers: history,
+                final: source.round > 0,
+              })
+            },
+            (pos) => {
+              job.status = 'Queued for AI matching · ' + pos
+            },
+          ))
         if (result.questions?.length) {
           if (source.round >= 3) {
             throw Error('Too many unanswered questions')
           }
           source.questions = result.questions
+          // This is private to the owner's expiring interview. Never add
+          // applicant details to the shared design cache or the question job.
+          source.mapping = result
           source.history = history
           source.digest = hash(text)
           source.expires = Date.now() + ttl
@@ -199,8 +208,18 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
           return
         }
         const fields = cleanProject({ fields: result.fields }).fields
-        if (!fields.name || !fields.headline || !Object.keys(result.bindings).length)
-          throw Error('Incomplete mapping')
+        if (!fields.name || !fields.headline)
+          throw Object.assign(
+            new MatchingError('AI could not identify your name and headline. Check those lines and retry.'),
+            { status: 502 },
+          )
+        if (!Object.keys(result.bindings || {}).length)
+          throw Object.assign(
+            new MatchingError(
+              'AI found no suitable elements to edit. Retry the match or choose a different design.',
+            ),
+            { status: 502 },
+          )
         // A retained capture already supplies the entire layout. Only older
         // sources without an archive need the measured layout renderer.
         const reconstruct = design.template === undefined && !design.archive
@@ -213,8 +232,15 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
           generation: source.id,
           clone: !!design.archive,
         })
-        if (project.clone) saveClone(owner, source.id, period, design, result.bindings, result.omit)
-        else spend.run(owner, source.id, period)
+        try {
+          if (project.clone) saveClone(owner, source.id, period, design, result.bindings, result.omit)
+          else spend.run(owner, source.id, period)
+        } catch {
+          throw Object.assign(
+            new MatchingError('The server could not save your matched portfolio. Please retry.'),
+            { status: 502 },
+          )
+        }
         sources.delete(owner)
         Object.assign(job, {
           state: 'done',

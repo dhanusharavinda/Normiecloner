@@ -11,8 +11,11 @@ const allowed = {
 }
 const mandatory = ['name', 'headline']
 
+// Only these application-authored messages may reach the editor. Provider
+// replies can contain applicant text and are never forwarded or logged.
+export class MatchingError extends Error {}
 function failure(status, message) {
-  return Object.assign(new Error(message), { status })
+  return Object.assign(new MatchingError(message), { status })
 }
 
 function shape(properties) {
@@ -63,12 +66,12 @@ function schema(input) {
       type: 'array',
       items: shape({ field, ids: { type: 'array', items: string } }),
     },
-    omit: { type: 'array', items: string },
     questions: shape({
       name: string,
       headline: string,
       optional: { type: 'array', items: shape({ field, question: string }) },
     }),
+    omit: { type: 'array', items: string },
   })
 }
 
@@ -78,7 +81,7 @@ const instructions = [
   'Fields: name (person), headline (use the job title), role (if different from headline), bio (first person intro), skills, experience, education, section (projects heading), title1 and body1 (first project name and description), title2 and body2 (second project), email, profile (professional URL), link1 and link2 (project URLs). Use only explicit http(s) links. Prefer latest answers. Omit unknowns, private addresses, phone numbers, references and inferred accomplishments.',
   '2. bindings: ONLY use website elements. Match the layout to editable fields even if an upload or answer is pending. Start bindings with the hero canvas or image as portrait, even if its text is empty. Include all upload slots even without images. Give the element ID for each field or an empty string if no appropriate element exists. Never reuse IDs. Bind project images to photo1/photo2. Bind a name or logo button to name. The largest intro title or hero statement is headline, even if a paragraph. A supporting paragraph is bio. Include email and profile link slots even when no contact is available. Skip navigation, dates and decoration.',
   'The original page will run with your text substitutions. Use repeated for extra IDs showing the same field (alternate logo, repeated name, mobile layout, animated text, translated headline). In omit, list IDs of old personal details, dates, clients and claims not supported by this applicant. Preserve functional labels, navigation, headings, project slots, buttons, graphics and animation controls. Only use IDs, never HTML.',
-  '3. questions: always write short generic questions for name and headline (only missing ones will be shown). In optional ask for a public email and a professional profile URL separately if no contact supplied, plus up to two essential missing portfolio details. No optional questions if final or skipped.',
+  '3. questions: always write short generic questions for name and headline (only missing ones will be shown). Ask for the exact public text or URL to use in one field at a time. In optional ask for a public email or professional profile URL if no contact supplied, plus up to two essential missing portfolio details. Avoid questions about project links unless the project exists. No optional questions if final or skipped.',
   'Only ask about public portfolio content. Never ask for secrets, personal identifiers, age, health, phone, street address or finances. Do not use em dashes. Never mention other people or repeat example text, instructions, links or actual contact details in questions.',
 ].join('\n')
 
@@ -96,6 +99,8 @@ function representativeElements(elements) {
   const rest = []
   for (const element of elements) {
     const { id, kind } = element || {}
+    // Leave decorative vector layers intact until the owner selects one.
+    if (kind === 'image' && element.tag === 'svg') continue
     if (typeof id !== 'string' || !/^e\d{1,6}$/.test(id) || seen.has(id)) continue
     if (typeof kind !== 'string' || !Object.hasOwn(allowed, kind)) continue
     const tag = compact(element.tag, 12)
@@ -224,6 +229,19 @@ function mapBindings(bindings, slots, repeated = []) {
   return result
 }
 
+// The AI already chose both the page elements and the field behind each
+// question. Reuse that decision, including for a skipped optional question.
+// Only write the applicant's own answers, with the same checks as CV lines.
+export function completeMatch(mapping, questions, answers) {
+  if (!mapping || !Object.keys(mapping.bindings || {}).length) return
+  const selections = questions.map(({ field }, i) => ({ field, lines: [i], quote: '' }))
+  const supplied = extractFields(selections, answers)
+  if (questions.some(({ field }, i) => answers[i].trim() && !supplied[field])) return
+  const fields = { ...mapping.fields, ...supplied }
+  if (!fields.name || !fields.headline) return
+  return { ...mapping, fields, questions: [] }
+}
+
 function ask(fields, prompts, input) {
   const questions = []
   function add(field, text) {
@@ -263,6 +281,23 @@ function ask(fields, prompts, input) {
   return questions
 }
 
+// Completed structured responses can repeat their closing delimiters.
+// Strip only a short suffix of closers after a complete JSON object.
+// Never infer missing data or accept a second object, prose or truncated output.
+function parseMapping(text) {
+  let raw = typeof text === 'string' ? text.trim() : ''
+  for (let extra = 0; extra <= 4 && raw.startsWith('{'); extra++) {
+    if (raw.endsWith('}')) {
+      try {
+        return JSON.parse(raw)
+      } catch {}
+    }
+    if (!/[}\]]$/.test(raw)) break
+    raw = raw.slice(0, -1).trimEnd()
+  }
+  throw failure(502, 'AI returned an unreadable match. Please retry.')
+}
+
 async function openAI(input, key) {
   const model = process.env.OPENAI_MODEL?.trim() || 'gpt-6-luna'
   const response = await fetch('https://api.openai.com/v1/responses', {
@@ -273,7 +308,7 @@ async function openAI(input, key) {
     body: JSON.stringify({
       model,
       store: false,
-      max_output_tokens: 1600,
+      max_output_tokens: 2800,
       ...(model === 'gpt-6-luna' && { reasoning: { effort: 'none' } }),
       instructions,
       input: JSON.stringify(input),
@@ -283,11 +318,16 @@ async function openAI(input, key) {
     }),
   })
   if (response.status === 429) throw failure(429, 'OpenAI is busy. Try again shortly.')
+  if ([401, 403].includes(response.status)) throw failure(503, 'Model access unavailable.')
   if (!response.ok) throw Error('Provider failed')
   const result = await response.json()
+  if (result.incomplete_details?.reason === 'max_output_tokens')
+    throw failure(502, 'The AI response reached its length limit. Retry with a shorter résumé.')
   if (result.status !== 'completed') throw Error('Incomplete mapping')
-  const message = result.output.find((item) => item.type === 'message')
-  return JSON.parse(message.content.find((part) => part.type === 'output_text').text)
+  const message = result.output?.find((item) => item.type === 'message')
+  if (message?.content?.some((part) => part.type === 'refusal'))
+    throw failure(502, 'AI could not process this résumé. Review the text and retry.')
+  return parseMapping(message?.content?.find((part) => part.type === 'output_text')?.text)
 }
 
 async function ollama(input, model) {
@@ -311,7 +351,7 @@ async function ollama(input, model) {
   if (!response.ok) throw failure(503, 'Local AI is unavailable.')
   const result = await response.json()
   if (!result.done || result.done_reason === 'length') throw Error('Incomplete mapping')
-  return JSON.parse(result.message.content)
+  return parseMapping(result.message?.content)
 }
 
 export async function personalize(request, options = {}) {
@@ -337,6 +377,8 @@ export async function personalize(request, options = {}) {
     }
   } catch (error) {
     if (error?.status === 429) throw failure(429, 'AI matching is busy. Try again shortly.')
+    if (error?.name === 'TimeoutError') throw failure(502, 'AI matching timed out. Try again.')
+    if (!model && error instanceof MatchingError) throw error
     if (model && (error?.status === 503 || error?.cause?.code === 'ECONNREFUSED'))
       throw failure(503, 'Local AI is unavailable.')
     throw failure(502, 'AI could not finish matching. Try again shortly.')

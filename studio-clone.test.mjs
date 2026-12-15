@@ -7,6 +7,21 @@ import { dirname, join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import { launchBrowser } from './browser.mjs'
 import { createStudio } from './studio.mjs'
+import { cleanProject } from './portfolio/model.mjs'
+
+test('clone image uploads use a shared limit and reject non-JPEG data', () => {
+  const image = 'data:image/jpeg;base64,/9j/' + 'a'.repeat(350000)
+  const project = {
+    generation: '0'.repeat(36),
+    clone: true,
+    fields: { portrait: image },
+    imageEdits: { e1: image },
+  }
+  assert.equal(cleanProject(project).imageEdits.e1.length, image.length)
+  assert.throws(() => cleanProject({ ...project, imageEdits: { e1: image, e2: image, e3: image } }), /limit/)
+  for (const value of ['data:image/svg+xml,<svg/>', 'https://other.invalid/', 9, null, {}, 'uploaded'])
+    assert.throws(() => cleanProject({ ...project, imageEdits: { e1: value } }))
+})
 
 // A real saved capture. Its markup, external CSS and external script must all
 // survive the transition from verified preview to editor to published page.
@@ -17,7 +32,10 @@ const fixture = zipSync({
       '<header><strong>Original author</strong></header>' +
       '<main id="scene"><h1><span>Original </span><span>headline</span></h1>' +
       '<p class="note">Studio notes</p><a href="mailto:old@example.org">old@example.org</a><div class="pulse"></div>' +
-      '<button>Animate</button><picture><source srcset="/cover.svg"><img src="/cover.svg" alt="Cover" width="100" height="100"></picture></main></body></html>',
+      '<button>Animate</button><picture><source srcset="/cover.svg" data-lazy-srcset="/cover.svg">' +
+      '<img src="/cover.svg" loading="lazy" data-lazy-src="/cover.svg" alt="Cover" width="100" height="100"></picture>' +
+      '<svg viewBox="1 2 80 110" width="80" height="110"><rect width="100%" height="100%" fill="purple"/></svg>' +
+      '<figure style="background-image:url(/cover.svg);height:80px"><p>Gallery</p></figure></main></body></html>',
   ),
   'public/cover.svg': strToU8(
     '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="orange"/></svg>',
@@ -110,6 +128,11 @@ test(
         return {
           fields: { name, headline, email: 'writer@example.org' },
           bindings: { [author.id]: 'name', [title.id]: 'headline', [contact.id]: 'email' },
+          questions: [
+            { field: 'profile', question: 'Which public profile should appear?' },
+            { field: 'link1', question: 'Which first project URL should appear?' },
+            { field: 'link2', question: 'Which second project URL should appear?' },
+          ],
         }
       },
     })
@@ -129,7 +152,13 @@ test(
       buffer: Buffer.from('Morgan Lane\nDesigner\nPrivate referee'),
     })
     await owner.click('#create')
+    await owner.click('#skip')
+    await owner.click('#skip')
+    assert.equal(await owner.innerText('#step'), 'Question 3 of 3')
+    assert.equal(await owner.innerText('#next'), 'Skip and finish')
+    await owner.click('#next')
     await owner.waitForSelector('#complete')
+    assert.equal(matches, 1)
     const scene = playback(owner)
     const first = await checkScene(scene, 'Designer', 'Studio notes')
     assert.ok(first.animated && first.mount)
@@ -160,6 +189,29 @@ test(
     await owner.fill('#replacement', note)
     assert.deepEqual(await checkScene(scene, title, note), { ...first, taps: '1' })
     await scene.locator('img').click()
+    const replacement = {
+      name: 'custom.png',
+      mimeType: 'image/png',
+      buffer: await scene.locator('h1').screenshot(),
+    }
+    await owner.setInputFiles('#imageUpload', replacement)
+    await scene.locator('img[src^="data:image/jpeg"]').waitFor()
+    assert.equal(await scene.locator('img').getAttribute('data-lazy-src'), null)
+    assert.equal(await scene.locator('source').getAttribute('data-lazy-srcset'), null)
+    await scene.locator('img').evaluate((el) => {
+      el.src = '/cover.svg'
+      el.closest('picture').querySelector('source').srcset = '/cover.svg'
+    })
+    await scene.locator('img[src^="data:image/jpeg"]').waitFor()
+    assert.equal(await scene.locator('source').getAttribute('srcset'), null)
+    await owner.click('#resetImage')
+    await scene.locator('img[src="/cover.svg"][loading="lazy"]').waitFor()
+    assert.equal(await scene.locator('img').getAttribute('data-lazy-src'), '/cover.svg')
+    assert.equal(await scene.locator('source').getAttribute('data-lazy-srcset'), '/cover.svg')
+    await owner.click('#undo')
+    await scene.locator('img[src^="data:image/jpeg"]').waitFor()
+    await owner.click('#redo')
+    await scene.locator('img[src="/cover.svg"]').waitFor()
     await owner.selectOption('#imageField', 'hide')
     await scene.locator('img').waitFor({ state: 'hidden' })
     await owner.click('#undo')
@@ -179,6 +231,32 @@ test(
     await scene.locator('img[alt="Cover"]').waitFor()
     assert.equal(await scene.locator('source').getAttribute('srcset'), '/cover.svg')
     await owner.selectOption('#imageField', 'portrait')
+    await scene.locator('svg').click()
+    await owner.waitForFunction(() =>
+      document.querySelector('#element').selectedOptions[0].textContent.startsWith('Illustration'),
+    )
+    await owner.setInputFiles('#imageUpload', replacement)
+    await scene.locator('svg image[href^="data:image/jpeg"]').waitFor()
+    await scene.locator('svg rect').waitFor({ state: 'hidden' })
+    assert.equal(await scene.locator('svg image').getAttribute('height'), '110')
+    await owner.click('#resetImage')
+    await scene.locator('svg rect').waitFor()
+    assert.equal(await scene.locator('svg image').count(), 0)
+    await scene.locator('figure').click({ position: { x: 8, y: 58 } })
+    await owner.waitForFunction(() =>
+      document.querySelector('#element').selectedOptions[0].textContent.startsWith('Background'),
+    )
+    await owner.setInputFiles('#imageUpload', replacement)
+    const bg = 'figure[style*="data:image/jpeg"]'
+    await scene.locator(bg).waitFor()
+    await scene.locator('figure').evaluate((el) => {
+      el.style.backgroundImage = 'url(/late.svg)'
+    })
+    await scene.locator(bg).waitFor()
+    await owner.click('#resetImage')
+    await scene.locator('figure[style*="cover.svg"]').waitFor()
+    await owner.click('#undo')
+    await scene.locator(bg).waitFor()
     await owner.click('#publish')
     await owner.click('#confirm')
     await owner.waitForSelector('#published:visible')
@@ -216,6 +294,7 @@ test(
     const profileBox = await visitor.locator('.profile').boundingBox()
     assert.ok(sceneBox.y + sceneBox.height <= profileBox.y, 'profile cannot obscure mobile scene controls')
     await publicScene.locator('img[alt="Morgan Lane"][src^="data:image/jpeg"]').waitFor()
+    await publicScene.locator(bg).waitFor()
     await publicScene.locator('button').click()
     assert.equal(await publicScene.locator('#scene').getAttribute('data-taps'), '1')
     await publicScene.locator('a').click()
@@ -227,6 +306,7 @@ test(
     await owner.evaluate(() => localStorage.clear())
     await owner.reload()
     const reopened = await checkScene(playback(owner), title, note)
+    await playback(owner).locator(bg).waitFor()
     assert.ok(reopened.animated && reopened.mount !== first.mount)
     assert.equal(matches, 1)
     await owner.click('#publish')

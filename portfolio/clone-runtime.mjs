@@ -19,6 +19,24 @@ export function installClone(parentOrigin, visuals, assets) {
     observer.observe(document.body, { subtree: true, childList: true, characterData: true })
   const originals = new WeakMap()
   const images = new WeakMap()
+  // Only watch replaced sources. A lazy loader can swap src or srcset after
+  // first paint without adding any nodes to the document.
+  const imageObserver = new MutationObserver((records) => {
+    for (const { target, attributeName } of records) {
+      if (attributeName !== 'style' || target.style.getPropertyPriority('background-image') !== 'important') {
+        schedule()
+        break
+      }
+    }
+  })
+  const lazyAttrs = [
+    'srcset',
+    'data-src',
+    'data-srcset',
+    'data-lazy-src',
+    'data-lazy-srcset',
+    'data-original',
+  ]
   const customized = new WeakSet()
   function restore(node) {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
@@ -182,11 +200,55 @@ export function installClone(parentOrigin, visuals, assets) {
     }
   }
   function showImage(el, field, f, override) {
-    if (el.localName !== 'img') return
-    const key = override || field
-    const value = f[key]
+    const direct = override?.startsWith('data:image/jpeg;base64,')
+    const key = direct ? '' : override || field
+    const value = direct ? override : f[key]
     const replace = value?.startsWith('data:image/jpeg;base64,')
-    el.toggleAttribute('data-normie-hidden', !!override && !replace)
+    const hide = !!override && override !== 'original' && !replace
+    el.toggleAttribute('data-normie-hidden', hide && ['img', 'svg'].includes(el.localName))
+    el.toggleAttribute('data-normie-image', true)
+    if (el.localName === 'svg') {
+      // Reuse the SVG viewport and its own scroll transforms. Keep original
+      // vector children and event listeners intact for reset and undo.
+      let photo = images.get(el)
+      el.toggleAttribute('data-normie-vector', !!replace)
+      if (!replace) {
+        photo?.remove()
+        images.delete(el)
+        return
+      }
+      if (!photo?.isConnected) {
+        photo = document.createElementNS('http://www.w3.org/2000/svg', 'image')
+        photo.setAttribute('data-normie-layer', '')
+        const box = el.viewBox.baseVal
+        photo.setAttribute('x', box.x)
+        photo.setAttribute('y', box.y)
+        photo.setAttribute('width', box.width || '100%')
+        photo.setAttribute('height', box.height || '100%')
+        photo.setAttribute('preserveAspectRatio', 'xMidYMid slice')
+        el.append(photo)
+        images.set(el, photo)
+      }
+      if (photo.getAttribute('href') !== value) photo.setAttribute('href', value)
+      return
+    }
+    if (el.localName !== 'img') {
+      // Background elements may also contain text, links and animations.
+      // Override one CSS property only. Preserve its original priority.
+      const prop = 'background-image'
+      const saved = images.get(el)
+      if (replace || hide) {
+        if (!saved) images.set(el, [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)])
+        const next = hide ? 'none' : 'url("' + value + '")'
+        if (el.style.backgroundImage !== next || el.style.getPropertyPriority(prop) !== 'important')
+          el.style.setProperty(prop, next, 'important')
+        imageObserver.observe(el, { attributeFilter: ['style'] })
+      } else if (saved) {
+        el.style.setProperty(prop, ...saved)
+        images.delete(el)
+      }
+      return
+    }
     if (!replace) {
       if (images.has(el)) {
         for (const [node, attr, original] of images.get(el)) {
@@ -200,23 +262,28 @@ export function installClone(parentOrigin, visuals, assets) {
     // Save responsive sources as well as src so reset and undo restore
     // the same choices the browser had on the captured page.
     const sources = [...(el.closest('picture')?.querySelectorAll('source') || []), el]
-    if (!images.has(el)) {
-      const attrs = [...sources.map((n) => [n, 'srcset']), [el, 'src'], [el, 'alt']]
-      images.set(
-        el,
-        attrs.map(([node, attr]) => [node, attr, node.getAttribute(attr)]),
-      )
+    if (!images.has(el)) images.set(el, [])
+    const originals = images.get(el).filter(([node]) => sources.includes(node))
+    images.set(el, originals)
+    for (const node of sources) {
+      if (!originals.some(([saved]) => saved === node)) {
+        const attrs = node === el ? [...lazyAttrs, 'src', 'alt', 'loading'] : lazyAttrs
+        for (const attr of attrs) originals.push([node, attr, node.getAttribute(attr)])
+      }
+      for (const attr of lazyAttrs) node.removeAttribute(attr)
     }
-    for (const node of sources) node.removeAttribute('srcset')
-    if (el.src !== value) el.src = value
-    const alt = key === 'portrait' ? f.name : f['alt' + key.slice(-1)]
+    if (el.loading !== 'eager') el.loading = 'eager'
+    if (el.getAttribute('src') !== value) el.src = value
+    const alt = key === 'portrait' ? f.name : key && f['alt' + key.slice(-1)]
     if (el.alt !== (alt || '')) el.alt = alt || ''
+    for (const node of sources) imageObserver.observe(node, { attributeFilter: ['src', ...lazyAttrs] })
   }
   function refresh() {
     clearTimeout(pending)
     pending = undefined
     if (!contents || !document.body || !hydrated) return
     observer.disconnect()
+    imageObserver.disconnect()
     try {
       applyFields()
     } finally {
@@ -233,6 +300,10 @@ export function installClone(parentOrigin, visuals, assets) {
     for (const slot of slots) {
       const el = nodes.get(slot.id)
       if (!el || !el.isConnected) continue
+      if (slot.kind === 'image') {
+        showImage(el, slot.field, f, contents.imageEdits?.[slot.id])
+        continue
+      }
       const custom = Object.hasOwn(edits, slot.id)
       const fixed = el.closest('[data-normie-field]')
       const key = fixed?.dataset.normieField || slot.field
@@ -252,10 +323,6 @@ export function installClone(parentOrigin, visuals, assets) {
         continue
       }
       const value = f[key]
-      if (slot.kind === 'image') {
-        showImage(el, key, f, contents.imageEdits?.[slot.id])
-        continue
-      }
       if (slot.kind === 'canvas' || slot.tag === 'svg') continue
       if (slot.kind === 'link' && ['profile', 'link1', 'link2', 'email'].includes(key)) {
         if (el.localName === 'a' && el.getAttribute('href') !== '#') el.setAttribute('href', '#')
@@ -305,7 +372,10 @@ export function installClone(parentOrigin, visuals, assets) {
   window.addEventListener(
     'click',
     (e) => {
-      const target = e.target.closest?.('[data-normie-field]') || e.target.closest?.('[data-normie-id]')
+      const nearest = e.target.closest?.('[data-normie-id]')
+      const target = nearest?.hasAttribute('data-normie-image')
+        ? nearest
+        : e.target.closest?.('[data-normie-field]') || nearest
       const anchor = e.target.closest?.('a')
       if (target && editing && target.localName !== 'canvas') {
         e.preventDefault()
@@ -338,7 +408,8 @@ export function installClone(parentOrigin, visuals, assets) {
     () => {
       const style = document.createElement('style')
       style.textContent =
-        '[data-normie-hidden]{visibility:hidden!important}form,input,textarea,select,[contenteditable=true]{display:none!important}html[data-normie-editing] :is([data-normie-id],[data-normie-field]):not(canvas):hover{outline:2px solid #ff583c!important;outline-offset:3px;cursor:text!important}'
+        'svg[data-normie-vector]>:not([data-normie-layer]){display:none!important}' +
+        '[data-normie-hidden]{visibility:hidden!important}form,input,textarea,select,[contenteditable=true]{display:none!important}html[data-normie-editing] :is([data-normie-id],[data-normie-field]):not(canvas):hover{outline:2px solid #ff583c!important;outline-offset:3px;cursor:text!important}html[data-normie-editing] [data-normie-id][data-normie-image]:hover{cursor:pointer!important}'
       document.head.append(style)
       observe()
       // Keep lazy assets available while the editor or portfolio is open.

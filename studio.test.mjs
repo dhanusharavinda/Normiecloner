@@ -340,6 +340,63 @@ test('AI questions are bound to the original résumé, owner and round until ans
   assert.equal((await bob.request('me')).remaining, 10)
 })
 
+for (const [scenario, answers, extra] of [
+  ['skipped', ['', '', ''], {}],
+  [
+    'answered',
+    [' https://example.org/ari ', '', ' ari@example.org '],
+    { profile: 'https://example.org/ari', email: 'ari@example.org' },
+  ],
+]) {
+  test(
+    'three optional questions can be ' + scenario + ' without another AI call or double charge',
+    async (t) => {
+      const questions = [
+        { field: 'profile', question: 'Which public profile should I link?' },
+        { field: 'skills', question: 'Which skills would you like to highlight?' },
+        { field: 'email', question: 'Which public email should I display?' },
+      ]
+      const fields = { name: 'Ari Moss', headline: 'Designer', bio: 'I design apps.' }
+      let calls = 0
+      const { account } = await studio(t, {
+        async match() {
+          if (++calls > 1) throw Error('A complete AI mapping already exists.')
+          return { fields: { ...fields }, bindings: { e1: 'name', e2: 'headline' }, questions }
+        },
+      })
+      const [alice, bob] = await Promise.all([account(), account()])
+      const { id: sourceId } = await alice.run('prepare', { url }, 'ready')
+      await bob.run('prepare', { url }, 'ready')
+      const text = 'Ari Moss\nDesigner\nI design apps.'
+      const interview = await alice.run('import', { sourceId, text }, 'questions')
+      assert.deepEqual(interview.questions, questions)
+      assert.equal(interview.project, undefined)
+      const input = { sourceId, text, answers, round: interview.round, requestId: randomUUID() }
+      await bob.request('import', input, 409)
+      await alice.request('import', { ...input, text: 'Changed' }, 409)
+      await alice.request('import', { ...input, round: 0 }, 409)
+      assert.equal((await alice.request('me')).remaining, 10)
+
+      const done = await alice.run('import', input, 'done')
+      assert.deepEqual(done.project.fields, { ...fields, ...extra })
+      assert.deepEqual(
+        done.project.layout.map(({ id, field }) => [id, field]),
+        [
+          ['e1', 'name'],
+          ['e2', 'headline'],
+        ],
+      )
+      assert.equal(done.project.generation, sourceId)
+      assert.equal(done.remaining, 9)
+      assert.deepEqual(await alice.request('import', input), done)
+      await bob.request('job?id=' + done.id, undefined, 404)
+      assert.equal((await alice.request('me')).remaining, 9)
+      assert.equal((await bob.request('me')).remaining, 10)
+      assert.equal(calls, 1)
+    },
+  )
+}
+
 test('each completed generation costs one monthly credit and editing and publishing stay available at zero', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2030, 0, 31) })
   const { account } = await studio(t)

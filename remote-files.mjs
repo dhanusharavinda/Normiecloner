@@ -2,6 +2,24 @@ import {createHash} from 'node:crypto'
 export const sceneAsset = /\.(?:wasm|glb|gltf|bin|drc|basis|ktx2?|dds|hdr|exr|glsl|vert|frag|wgsl)$/i
 const hash=(alg,b)=>createHash(alg).update(b).digest('base64')
 const ignored=/(?:analytics|tagmanager|doubleclick|pixel\.|cookieyes|googletag|recaptcha|facebook\.net|hotjar|sentry|segment\.com|auth0|intercom|stripe\.com)/i
+// Optimizers often inline all CSS and move WordPress scripts to a static
+// mirror. Require both core and site assets in the markup and only retain
+// JavaScript the top-level page actually loaded from those directories.
+const wpCore=/^\/wp-includes\/js\//i
+const wpSite=/^\/wp-content\/(?:plugins|themes|uploads|cache\/min\/\d+\/wp-content)\//i
+function mirroredScripts(docs,files){
+ const mirrors=new Set()
+ for(const doc of docs){
+  const core=new Set(),site=new Set()
+  for(const file of files){
+   if(file.type!=='script'||!file.javascript||!doc.bytes.includes(file.u.href))continue
+   if(wpCore.test(file.key))core.add(file.u.origin)
+   if(wpSite.test(file.key))site.add(file.u.origin)
+  }
+  for(const origin of core)if(site.has(origin))mirrors.add(origin)
+ }
+ return mirrors
+}
 export function remoteFiles(localPath){
  const collected=new Map()
  let used=0
@@ -22,22 +40,25 @@ export function remoteFiles(localPath){
   if(type==='fetch'&&!scene&&!/\.(webm|mp4|mp3|ogg|png|avif|webp|jpe?g|woff2?)$/i.test(key))return
   const headers=res.headers()
   if(/html/i.test(headers['content-type'])||Number(headers['content-length'])>40000000)return
-  if(type==='script'&&!/\.m?js$/i.test(key))return
+  if(type==='script'&&(!/\.m?js$/i.test(key)||ignored.test(key)))return
   const data=await res.body()
   if(!data.length||data.length>40000000||used+data.length>90000000||collected.size>=2500||collected.has(u.href))return
   used+=data.length
-  collected.set(u.href,{key,u,data,type})
+  const javascript=/^(?:text|application)\/(?:javascript|ecmascript|x-javascript)\b/i.test(headers['content-type']||'')
+  collected.set(u.href,{key,u,data,type,javascript})
  }
  function install(docs,add,issues,styles=new Map()){
   const roots=new Map(),known=new Map(),integrities=new Map()
   const eligible=new Set()
   const vals=[...collected.values()]
+  const mirrors=mirroredScripts(docs,vals)
   for(const file of vals){
    if(file.type==='script'&&vals.some(x=>x.type==='stylesheet'&&x.u.origin===file.u.origin)&&docs.some(d=>d.bytes.includes(file.u.origin)))eligible.add(file.u.origin)
   }
   for(const f of vals){
    const {u,type,key}=f
-   if(type==='script'&&!eligible.has(u.origin))continue
+   const mirrored=mirrors.has(u.origin)&&f.javascript&&(wpCore.test(key)||wpSite.test(key))
+   if(type==='script'&&!eligible.has(u.origin)&&!mirrored)continue
    if(!eligible.has(u.origin)&&!['font','stylesheet'].includes(type)&&!docs.some(d=>d.bytes.includes(u.href))&&!vals.some(x=>x.type==='stylesheet'&&x.data.includes(u.href)))continue
    const prefix='/__cdn/'+createHash('sha256').update(u.origin).digest('hex').slice(0,14)
    if(eligible.has(u.origin))roots.set(u.origin,prefix)

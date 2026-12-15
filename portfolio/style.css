@@ -437,6 +437,21 @@ input[type='color'] {
 #elementEditor #element {
   text-overflow: ellipsis;
 }
+#imageChoice .upload {
+  margin-top: 12px;
+  background: white;
+  border-color: #63828f;
+}
+#imageChoice .upload:hover {
+  background: #e7f2ef;
+}
+#imageThumb {
+  display: block;
+  max-width: 100%;
+  max-height: 96px;
+  margin: 0 auto 8px;
+  border-radius: 5px;
+}
 #start #compare {
   width: 100%;
   margin-top: 10px;

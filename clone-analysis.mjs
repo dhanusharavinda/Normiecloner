@@ -122,9 +122,29 @@ function measureElements() {
         '[class*="logo" i],[id*="logo" i],[aria-label*="logo" i],[class*="wordmark" i],[class*="brand" i]',
       )
     const curved = el instanceof SVGTextElement && el.querySelector('textPath')
-    if (!(el instanceof HTMLElement || logo || curved) || el.closest(excluded)) continue
+    // Keep an illustration inside its original animated wrapper. Do not
+    // offer tiny controls, nested vectors, or live text as project photos.
+    const illustration =
+      el instanceof SVGSVGElement &&
+      !logo &&
+      !el.ownerSVGElement &&
+      !el.closest('button,nav,[role=button]') &&
+      !el.querySelector('text,foreignObject')
+    if (!(el instanceof HTMLElement || logo || curved || illustration) || el.closest(excluded)) continue
     // Lazy images may not have decoded before the first viewport is captured.
-    const image = el.localName === 'img' && (el.naturalWidth > 0 || el.matches('[src],[srcset]'))
+    const photo =
+      el.localName === 'img' &&
+      (el.naturalWidth > 0 ||
+        el.matches(
+          '[src],[srcset],[data-src],[data-lazy-src],[data-lazy-srcset],[data-srcset],[data-original]',
+        ))
+    // Keep containers with their own text as text slots. A background behind
+    // nested headings can be replaced without affecting those headings.
+    const background =
+      el.matches('div,section,figure,article,li,aside,span,a,header,footer') &&
+      !Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.data.trim()) &&
+      (/^url\(/.test(getComputedStyle(el).backgroundImage) || el.matches('[data-bg],[data-lazy-bg]'))
+    const image = photo || background || illustration
     const canvas = el.localName === 'canvas'
     const anchor = el.matches('a,[role=link]')
     const home =
@@ -150,6 +170,7 @@ function measureElements() {
     if (!el.checkVisibility()) continue
     const rect = el.getBoundingClientRect()
     if (rect.width < 3 || rect.height < 3) continue
+    if (illustration && (rect.width < 64 || rect.height < 64)) continue
     const style = getComputedStyle(el)
     if (style.clipPath === 'inset(50%)') continue
     // Keep laid-out opacity/visibility transitions, including cards that
@@ -186,7 +207,7 @@ function measureElements() {
     const sample = canvas
       ? ''
       : image
-        ? el.alt
+        ? el.alt || el.getAttribute('aria-label') || el.querySelector('title')?.textContent || ''
         : logo
           ? 'Brand logo'
           : split
@@ -199,7 +220,7 @@ function measureElements() {
     if (!selector || document.querySelector(selector) !== el) continue
     // A project card can be a link containing a title, description and
     // images. Keep those children independently editable.
-    if (!link || !el.querySelector(headings)) grouped.add(el)
+    if (!image && (!link || !el.querySelector(headings))) grouped.add(el)
     elements.push({
       kind,
       tag: el.localName,
@@ -237,10 +258,14 @@ function measureElements() {
   return elements.filter((_, index) => keep.has(index))
 }
 
-function sourceHost({ quality, tour }) {
+function sourceHost({ quality, tour, elementorMotion }) {
+  // Recheck old WordPress initialization errors in the live sandbox only
+  // after applying the missing-runtime repair. Current page errors still fail.
+  const historicalError = (message) =>
+    !elementorMotion || !/^Page 1\. Uncaught (?:Reference|Type)Error\.$/.test(message)
   if (
     quality?.build !== 'passed' ||
-    quality.errors?.length ||
+    quality.errors?.some(historicalError) ||
     quality.warnings?.some((w) =>
       /(?:No visible content detected at page-1-1440|Loading screen still visible on page 1 at 1440|Original page 1 still loading at 1440|(?:Canvas|WebGL context) absent at page-1-1440)/i.test(
         w,

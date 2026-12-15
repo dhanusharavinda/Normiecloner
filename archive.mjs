@@ -117,6 +117,28 @@ async function fetchSupplemental(urls) {
  await Promise.all(Array.from({length:Math.min(urls.length,4)},worker))
 }
 
+// Elementor's chunk loader and Lottie widgets read JSON, not script src
+// attributes. Only rewrite the two known plugin asset bases and captured
+// upload files. Leave REST, forms, navigation and other settings alone.
+function elementorFiles(html,origin,entries){
+ if(!html.includes('elementorFrontendConfig'))return html
+ const escaped=value=>value.replaceAll('/','\\/')
+ for(const plugin of ['elementor','elementor-pro']){
+  const dir='/wp-content/plugins/'+plugin+'/assets/'
+  if(![...entries.keys()].some(path=>path.startsWith(dir)))continue
+  for(const encode of [escaped,value=>value]){
+   html=html.replaceAll('"assets":"'+encode(origin+dir)+'"','"assets":"'+encode(dir)+'"')
+  }
+ }
+ return html.replace(/(&quot;url&quot;:&quot;)([^&\s]{1,2048})(?=&quot;)/g,(full,prefix,value)=>{
+  const raw=value.replaceAll('\\/','/')
+  if(!raw.startsWith(origin+'/wp-content/uploads/'))return full
+  const path=raw.slice(origin.length)
+  if(!/\.json$/i.test(path)||!entries.has(path))return full
+  return prefix+(raw===value?path:escaped(path))
+ })
+}
+
 export function archive(){
  const aliases=new Map(),components=pageData()
  const remote=remoteFiles(localPath)
@@ -172,9 +194,10 @@ export function archive(){
   const pageRecords=components.install(docs,add,styles)
   const hashes=linkBundles(entries,aliases,docs)
   for(const d of docs){
-   const html=d.bytes.toString('utf8')
+   const raw=d.bytes.toString('utf8')
+   const html=elementorFiles(raw,d.origin,entries)
    const linked=linkPage(html,d.origin+d.path,path=>entries.has(path)||aliases.has(path),hashes)
-   if(linked.html!==html)d.bytes=Buffer.from(linked.html)
+   if(linked.html!==raw&&!raw.includes('\uFFFD'))d.bytes=Buffer.from(linked.html)
   }
   const decoder=[...entries.keys()].some(k=>k.endsWith('/basis_transcoder.wasm'))
   if(decoder){

@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { openPromise } from 'yauzl'
 import mime from 'mime-types'
 import { linkPage } from './playback-assets.mjs'
+import { repairElementorMotion } from './elementor-motion.mjs'
 
 const sessions = new Map()
 let pending = 0
@@ -199,6 +200,21 @@ async function open(file, parent, portfolio) {
         if (fixed.repaired) s.repaired = true
       }
     }
+    // Some ZIPs have local media and inline CSS but only external Elementor
+    // scripts. Keep the original ZIP untouched and repair isolated playback.
+    if (s.interactive && [...s.entries.keys()].some((name) => name.includes('/wp-content/'))) {
+      for (const route of s.pages) {
+        const name = s.routes.get(route)
+        if (!/^public\/__capture\/page-[1-5]\.html$/.test(name)) continue
+        const raw = s.linked.get(name)?.toString() || (await read(s, name, 8_000_000).catch(() => ''))
+        const fixed = repairElementorMotion(raw)
+        if (fixed.repaired) {
+          s.linked.set(name, Buffer.from(fixed.html))
+          s.repaired = true
+          if (route === '/') s.elementorMotion = true
+        }
+      }
+    }
     s.code = [...s.entries.keys()].filter((name) => sourceFile.test(name)).sort()
     if (portfolio) {
       if (!s.interactive || !s.pages.length) throw Error('Missing interactive capture')
@@ -235,6 +251,7 @@ async function open(file, parent, portfolio) {
       code: s.code,
       interactive: s.interactive,
       repaired: !!s.repaired,
+      elementorMotion: !!s.elementorMotion,
     }
   } catch (error) {
     s.close()

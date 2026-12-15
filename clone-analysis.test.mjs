@@ -9,7 +9,7 @@ import { analyzeClone } from './clone-analysis.mjs'
 import { launchBrowser } from './browser.mjs'
 import { cleanTheme } from './portfolio/model.mjs'
 
-async function fixture(t, html, summary = { build: 'passed' }) {
+async function fixture(t, html, summary = { build: 'passed' }, assets = {}) {
   await mkdir(join(import.meta.dirname, 'work'), { recursive: true })
   const dir = await mkdtemp(join(import.meta.dirname, 'work', 'analysis-'))
   const file = join(dir, 'fixture.zip')
@@ -18,6 +18,7 @@ async function fixture(t, html, summary = { build: 'passed' }) {
     zipSync({
       'public/__capture/page-1.html': strToU8('<!doctype html>' + html),
       'public/local.js': strToU8('document.querySelector("h1").textContent = "Rendered title"'),
+      ...assets,
       'TOUR.md': strToU8(
         '- https://portfolio.example/profile?private=token → / · React snapshot at /snapshot',
       ),
@@ -49,6 +50,8 @@ test('measures a rendered offline clone and blocks requests to other listeners',
       '<div style="width:1px;height:1px;overflow:hidden"><a href="/">Clipped detail</a></div>' +
       '<form><input value="private"><button>Submit</button></form>' +
       '<img alt="Portrait" width="70" height="70" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">' +
+      '<img data-lazy-src="/late.svg" alt="Lazy image" width="60" height="80">' +
+      '<figure style="background-image:url(/cover.svg)"><h2>Case study</h2></figure>' +
       '<img src="http://127.0.0.1:' +
       other.address().port +
       '/unexpected">' +
@@ -73,6 +76,9 @@ test('measures a rendered offline clone and blocks requests to other listeners',
   assert.equal(elements[1].size, 86)
   assert.equal(elements[2].text, 'One combined label')
   assert.ok(elements.some((el) => el.kind === 'image' && el.text === 'Portrait'))
+  assert.ok(elements.some((el) => el.kind === 'image' && el.text === 'Lazy image'))
+  assert.ok(elements.some((el) => el.kind === 'image' && el.tag === 'figure'))
+  assert.ok(elements.some((el) => el.kind === 'text' && el.text === 'Case study'))
   assert.ok(elements.some((el) => el.kind === 'canvas' && el.w === 50 && el.h === 70))
   assert.ok(elements.some((el) => el.section === 'projects' && el.y > 900))
   assert.doesNotMatch(JSON.stringify(elements), /Clipped|private|Original|Submit/)
@@ -145,12 +151,35 @@ test('structural paths resolve animated headings, SVG branding and hidden card c
 test('refuses unsuccessful or incomplete saved captures', async (t) => {
   for (const summary of [
     { build: 'failed' },
+    { build: 'passed', errors: ['Page 1. Uncaught ReferenceError.'] },
     { build: 'passed', errors: ['Page 1 playback appeared blank in every sampled view.'] },
     { build: 'passed', warnings: ['Loading screen still visible on page 1 at 1440 px'] },
   ]) {
     const file = await fixture(t, '<h1>Ready</h1>', summary)
     await assert.rejects(analyzeClone(file), /did not render/)
   }
+})
+
+test('a repaired Elementor ZIP must still pass a new playback check before matching', async (t) => {
+  const summary = {
+    build: 'passed',
+    errors: ['Page 1. Uncaught ReferenceError.', 'Page 1. Uncaught TypeError.'],
+  }
+  const markup =
+    '<script src="https://mirror.invalid/wp-content/plugins/elementor/assets/js/frontend.min.js"></script>' +
+    '<main><h1>Work by Riley</h1><section data-settings=\'{"motion_fx_translateY_effect":"yes"}\'><p>Selected projects</p></section></main>'
+  const assets = {
+    'public/wp-content/uploads/icon.svg': strToU8('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+  }
+  const restored = await analyzeClone(await fixture(t, markup, summary, assets))
+  assert.ok(restored.elements.some((e) => e.text === 'Work by Riley'))
+  const broken = await fixture(
+    t,
+    markup + '<script>throw new TypeError("live failure")</script>',
+    summary,
+    assets,
+  )
+  await assert.rejects(analyzeClone(broken), /did not render/)
 })
 
 test('rejects a live scene failure even with a passing saved report', async (t) => {
