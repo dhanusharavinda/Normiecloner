@@ -64,7 +64,7 @@ function importedPreview(host, { view, theme }, warn, select) {
   }
 }
 
-export function createGallery({ api, labels, choose, importURL }) {
+export function createGallery({ api, labels, choose, editBuild, importURL }) {
   const dialog = $('gallery')
   const panel = $('galleryPanel')
   const pick = $('template')
@@ -83,6 +83,7 @@ export function createGallery({ api, labels, choose, importURL }) {
   }
   let user, current, detail, dispose, stopSample, sampleItem, lastButton
   let items = [],
+    builds = [],
     filter = 'all',
     assignment = 'all',
     dirty = false,
@@ -91,6 +92,32 @@ export function createGallery({ api, labels, choose, importURL }) {
     failed = false
   const covers = new Map()
   const selectors = new Map()
+  function buildCard(build) {
+    const card = document.createElement('article')
+    const title = document.createElement('strong')
+    title.textContent = build.host || build.file
+    title.title = build.file
+    const date = document.createElement('small')
+    date.textContent = new Date(build.created || build.started).toLocaleString()
+    const actions = document.createElement('div')
+    const preview = document.createElement('a')
+    preview.href = '/result?' + new URLSearchParams({ file: build.file, preview: '1' })
+    preview.target = '_blank'
+    preview.rel = 'noopener'
+    preview.textContent = 'Preview'
+    preview.setAttribute('aria-label', 'Preview ' + title.textContent + ' (new tab)')
+    const edit = document.createElement('button')
+    edit.type = 'button'
+    edit.textContent = 'Edit build'
+    edit.disabled = $('browseTemplates').disabled
+    edit.onclick = () => {
+      if ($('browseTemplates').disabled || !close()) return
+      editBuild(build.file)
+    }
+    actions.append(preview, edit)
+    card.append(title, date, actions)
+    return card
+  }
   function render() {
     const query = $('gallerySearch').value.toLowerCase().trim()
     const matches = [...items, ...builtins].filter(
@@ -130,17 +157,28 @@ export function createGallery({ api, labels, choose, importURL }) {
       }
       return button
     })
-    $('galleryList').replaceChildren(...cards)
-    $('galleryEmpty').hidden = !!cards.length && !failed
-    $('galleryEmpty').classList.toggle('error', failed)
-    $('galleryEmpty').textContent = failed
+    const showingBuilds = filter === 'saved'
+    const visible = showingBuilds
+      ? builds
+          .filter((build) => [build.host, build.file].some((value) => value?.toLowerCase().includes(query)))
+          .map(buildCard)
+      : cards
+    const galleryFailed = failed && !showingBuilds
+    $('galleryList').replaceChildren(...visible)
+    $('galleryEmpty').hidden = !!visible.length && !galleryFailed
+    $('galleryEmpty').classList.toggle('error', galleryFailed)
+    $('galleryEmpty').textContent = galleryFailed
       ? 'Could not load imported templates.'
       : query
-        ? 'No matching templates.'
-        : filter === 'draft'
-          ? 'Your template drafts will appear here.'
-          : 'No imported designs yet.'
-    $('galleryRetry').hidden = !failed
+        ? showingBuilds
+          ? 'No matching saved builds.'
+          : 'No matching templates.'
+        : showingBuilds
+          ? 'No interactive builds saved on this computer.'
+          : filter === 'draft'
+            ? 'Your template drafts will appear here.'
+            : 'No imported designs yet.'
+    $('galleryRetry').hidden = !galleryFailed
   }
   async function refresh() {
     const ticket = ++loading
@@ -208,6 +246,7 @@ export function createGallery({ api, labels, choose, importURL }) {
     panel.hidden = false
     $('galleryDock').append(panel)
     dialog.close()
+    return true
   }
   dialog.oncancel = (event) => {
     event.preventDefault()
@@ -215,7 +254,12 @@ export function createGallery({ api, labels, choose, importURL }) {
   }
   $('galleryBack').onclick = browse
   $('closeGallery').onclick = close
-  $('browseTemplates').onclick = browse
+  $('browseTemplates').onclick = () => {
+    filter = 'all'
+    $('gallerySearch').value = ''
+    render()
+    browse()
+  }
 
   function openImport() {
     if (!leave()) return
@@ -432,6 +476,7 @@ export function createGallery({ api, labels, choose, importURL }) {
       user = me
       $('galleryDock').append(panel)
       $('galleryTabs').querySelector('[data-filter=draft]').hidden = !user.canManageTemplates
+      $('galleryTabs').querySelector('[data-filter=saved]').hidden = user.hosted
       $('galleryAdd').hidden = $('importTemplate').hidden = !user.canManageTemplates
       $('galleryProvider').textContent = user.ai
         ? 'Page labels go to ' +
@@ -440,6 +485,10 @@ export function createGallery({ api, labels, choose, importURL }) {
         : 'Connect an AI provider to import templates.'
       render()
       refresh()
+    },
+    setBuilds(records) {
+      builds = records
+      if (filter === 'saved') render()
     },
     selected: () => items.find((item) => item.published && key(item) === pick.value),
     sample,
@@ -452,6 +501,7 @@ export function createGallery({ api, labels, choose, importURL }) {
     },
     busy(value) {
       $('browseTemplates').disabled = $('importTemplate').disabled = value
+      for (const edit of $('galleryList').querySelectorAll('article button')) edit.disabled = value
       $('buildTemplate').disabled = value || !user?.ai
       $('galleryURL').disabled = $('galleryName').disabled = value
       $('galleryAdd').disabled = value

@@ -584,6 +584,11 @@ const gallery = createGallery({
     $('template').dispatchEvent(new Event('input'))
     prepare()
   },
+  editBuild(file) {
+    $('savedClone').value = file
+    $('savedClone').dispatchEvent(new Event('input'))
+    prepare(true)
+  },
   importURL: (body) => runImport(() => trackJob(body)),
 })
 function canEdit() {
@@ -1347,8 +1352,9 @@ async function init() {
     const records = await fetch('/local/history')
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => [])
-    for (const record of records) {
-      if (record.mode !== 'interactive') continue
+    const builds = records.filter((record) => record.mode === 'interactive')
+    gallery.setBuilds(builds)
+    for (const record of builds) {
       $('savedClone').add(
         new Option(
           (record.host || record.file) + ' · ' + new Date(record.created || record.started).toLocaleString(),

@@ -42,7 +42,7 @@ Imports preserve the captured frontend. Missing assets, custom canvas lettering 
 
 ### Reopening saved projects
 
-Open [Downloads](http://127.0.0.1:4177/dashboard). **Preview** plays the saved ZIP locally. **Edit** opens the layer inspector for an interactive build. You can try changes to the design before adding a résumé. The first publication requires a completed match. Previewing, editing and reopening an existing match use no credits.
+On the desktop, choose **Browse templates → Saved builds** in Studio or open [Downloads](http://127.0.0.1:4177/dashboard). **Preview** plays the saved ZIP locally. **Edit build** opens the layer inspector for an interactive build. You can try changes to the design before adding a résumé. The first publication requires a completed match. Previewing, editing and reopening an existing match use no credits.
 
 On this device, Studio saves design and portfolio drafts separately in the browser, keyed by owner and the contents of the ZIP. Two captures of one site can have different edits. Use the same browser profile to reopen them. A completed match keeps changes you made to the design. **Rematch résumé** begins a fresh match from the saved design and costs one credit on completion. Publishing again updates the public site.
 

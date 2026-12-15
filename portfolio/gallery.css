@@ -91,6 +91,7 @@
 #galleryTabs {
   gap: 16px;
   margin-right: auto;
+  flex-wrap: wrap;
 }
 #galleryTabs button {
   border: none;
@@ -128,6 +129,28 @@
   border-radius: 0;
   text-align: left;
   background: white;
+}
+#galleryList article {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+}
+#galleryList article strong {
+  margin-top: 0;
+}
+#galleryList article div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+  margin-top: 10px;
+}
+#galleryList article a,
+#galleryList article button {
+  color: var(--text);
+  font-size: 13px;
+  text-decoration: underline;
 }
 #galleryList .cover {
   display: block;
