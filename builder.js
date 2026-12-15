@@ -126,9 +126,8 @@ function reveal(item, fresh = false) {
   if (item.quality) $('contents').append(el('span', 'quality.json'))
   link($('get'), item)
   link($('fastDownload'), item)
-  $('useClone').href = '/studio?clone=' + encodeURIComponent(item.file)
-  $('editDesign').href = $('useClone').href + '&edit=1'
-  $('editDesign').hidden = $('useClone').hidden = item.mode !== 'interactive'
+  $('editDesign').href = '/studio?clone=' + encodeURIComponent(item.file) + '&edit=1'
+  $('editDesign').hidden = item.mode !== 'interactive'
   startStudio(item, fresh)
   $('filename').replaceChildren(document.createTextNode(item.file + ' '), el('b', '· ' + size(item.bytes)))
   const facts = []
@@ -278,10 +277,6 @@ function hint() {
       ? 'Only copy sites you have permission to use.'
       : 'Export the layout without the original scripts.')
 }
-document.querySelector('.studioLink').addEventListener('click', () => {
-  const reference = form.elements.url.value.trim()
-  if (reference) sessionStorage.setItem('normieReference', reference)
-})
 form.onchange = hint
 hint()
 $('guideBtn').onclick = () => $('guide').showModal()

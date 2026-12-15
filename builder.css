@@ -62,6 +62,15 @@ body {
   font-size: 15px;
 }
 .studioLink:hover { text-decoration: underline; }
+#form .studioLink {
+  width: fit-content;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 12px 20px;
+}
+@media(max-width: 500px) {
+  .bar nav[aria-label="Main"] { gap: 12px; font-size: 12px; }
+}
 .studioLink svg { width: 18px; height: 18px; flex-shrink: 0; }
 .sr {
   position: absolute;

@@ -21,17 +21,17 @@ npm.cmd start
 
 ## Portfolio studio
 
-Open [Portfolio studio](http://127.0.0.1:4177/studio). The local interactive builder also offers **Make this my portfolio** on a completed result.
+Open [Templates](http://127.0.0.1:4177/studio?templates=1) for a portfolio. For a website capture, use [Build ZIP](http://127.0.0.1:4177/start) on the desktop. Each path works independently. A captured URL cannot be used directly for a new portfolio.
 
-1. Enter a public website URL, reuse a saved interactive build locally or open **Browse templates**. The gallery includes ten built-in designs and any listed imports. Preview a design with sample content and choose **Use template**. New URLs use the single-page capture and production check from the ZIP builder. Studio opens the first page offline, waits for the intro and finds editable elements. A blank page, persistent loader or visible scene error stops matching without using a credit.
-2. Upload a text-based PDF, DOCX or TXT résumé (up to 5 MB). Review the extracted text and trim it if needed to 9,000 characters and 160 lines. Add an optional photo. Scanned documents need a text version.
-3. AI matches résumé evidence to representative page elements. It can ask up to three questions at a time about missing details. Enter the exact public wording you want or skip optional items. A name and headline are required. When the AI has supplied a usable mapping, Studio applies valid direct answers to those fields without another model request. The final optional question offers **Skip and finish**.
-4. Choose **Edit portfolio**. On a clone, use **Inspect** to click a layer, or search **Layers** for a section, image, video or phrase. Choose **Select parent** to edit the surrounding layout. Use **Interact** to try the site's controls. Check the full width and phone previews.
-5. Review the original text, links and artwork that remain. Use **Review and publish** to create a link. Later edits stay in the local draft until you publish changes to the same address.
+1. Preview a design and select **Use template**. **Afterglow** pairs glowing particles with a showreel. **Imprint** places a halftone portrait between large headlines. **Inkwell** features interactive ink and two case studies. They are hand-built adaptations with fictional examples and their own animation code.
+2. Try a portrait and project images in the preview. Choose **Edit the sample manually** to start without AI. For AI matching, upload a text-based PDF, DOCX or TXT résumé (up to 5 MB). Review the extracted text and trim it to 9,000 characters and 160 lines if needed. Scanned documents need a text version.
+3. AI receives a short design brief and résumé evidence. Images stay out of the model request. The three designs have predefined fields. AI can ask up to two questions at a time about missing information. Answer directly or skip optional questions. A name and headline are required. Studio can apply valid answers without another model request.
+4. Choose **Edit portfolio** to update text, links and media. Check **Full width** and **Phone**. Change the design without a new match under **Design**. Replace all fictional details before sharing.
+5. **Download ZIP** exports a static portfolio with embedded photos and an optional video file. Extract it and open `index.html`. **Publish** creates a link on this installation. Publishing on localhost is for local testing. Later edits stay in the draft until you publish again.
 
 ### Creating reusable templates
 
-On the desktop, open **Start** and choose **Import URL** or **Import a template from a URL**. Hosted Studio limits this action to the [configured curator](deploy/README.md#template-curator). Each installation has its own library.
+For future designs, open the [curator library](http://127.0.0.1:4177/studio?manage=1) and choose **Import URL**. Hosted Studio limits this action to the [configured curator](deploy/README.md#template-curator). Use `/studio?manage=1` on the correct host. Each installation has its own library.
 
 1. Enter a public portfolio URL you can reuse and give it a name. **Capture and map with AI** verifies the interactive page and sends the model short text excerpts and layout details. One model request creates a draft without using a résumé or a portfolio credit. Provider usage applies.
 2. Click a phrase or image in the live sample to find its assignment. Use **Linked**, **Cleared** and **Original** to review each group. Correct the mapping, keep the original content or clear text. Check the original artwork, links, branding and any content the model missed. A draft can be reopened in **Drafts**.
@@ -42,9 +42,9 @@ Imports preserve the captured frontend. Missing assets, custom canvas lettering 
 
 ### Reopening saved projects
 
-On the desktop, choose **Browse templates → Saved builds** in Studio or open [Downloads](http://127.0.0.1:4177/dashboard). **Preview** plays the saved ZIP locally. **Edit build** opens the layer inspector for an interactive build. You can try changes to the design before adding a résumé. The first publication requires a completed match. Previewing, editing and reopening an existing match use no credits.
+On the desktop, choose **Templates → Saved builds** in Studio or open [Downloads](http://127.0.0.1:4177/dashboard). **Preview** plays the saved ZIP locally. **Edit build** opens the layer inspector for an interactive build. These local edits leave the captured ZIP unchanged. Use a listed design for a new publishable portfolio.
 
-On this device, Studio saves design and portfolio drafts separately in the browser, keyed by owner and the contents of the ZIP. Two captures of one site can have different edits. Use the same browser profile to reopen them. A completed match keeps changes you made to the design. **Rematch résumé** begins a fresh match from the saved design and costs one credit on completion. Publishing again updates the public site.
+On this device, Studio saves design and portfolio drafts separately in the browser, keyed by owner and the contents of the ZIP. Two captures of one site can have different edits. Use the same browser profile to reopen them. Existing matched portfolios can still be edited and republished.
 
 Matching considers the source wording, nearby headings, controls, and project cards. The model can adapt phrasing to the design using résumé evidence. Select an edited text layer and expand **Original text** to compare. Check facts and links before publishing. Identical alternate layouts can share a field. Studio matches up to two projects. When it recognises a project list, it hides unused sibling content in **Layers** under **Removed**. Check any remaining artwork and sections yourself.
 
@@ -59,9 +59,9 @@ Matching considers the source wording, nearby headings, controls, and project ca
 - Replace videos with a still image or a browser-compatible MP4 or WebM up to 20 MiB. Choose controls, looping, mute and autoplay. Each owner can store up to 16 uploads totalling 80 MiB. Unpublished uploads expire after seven days without use. The media player supports seeking.
 - Use Ctrl or Command with Z to undo and Shift with that combination to redo. While inspecting, Escape returns to Layers, Alt+Up selects the parent and Delete removes the selection. Shortcuts leave typing controls alone.
 
-All ten built-in templates offer a separate **Template layers** selector. You can hide and restore sections, cards and individual parts, change their styles, replace photos and reorder sections. Templates keep two project slots. Adding arbitrary blocks and uploading video are clone features.
+Built-in designs offer a separate **Template layers** selector. Hide and restore sections, cards and individual parts, change styles, replace photos and reorder sections. Each design has two project slots and an optional **Showreel** (MP4 or WebM, up to 20 MiB). Afterglow uses the project images as a moving placeholder until you add video. Arbitrary new blocks are available in the clone inspector.
 
-New interactive portfolios use the verified capture itself. The editor and visitor page both load its saved HTML, styles, assets and scripts in a sandboxed frame on a separate origin. The editor applies changes to elements in that running page, preserving animation and interaction state. The profile button opens the full set of portfolio details, including fields without a suitable place in the original. Forms and external navigation are restricted. Templates keep their own layout and design controls. For a draft made with the earlier static renderer, reopen the saved build and match the résumé again.
+Imported designs and older interactive portfolios use the verified capture itself. The editor and visitor page both load its saved HTML, styles, assets and scripts in a sandboxed frame on a separate origin. The editor applies changes to elements in that running page, preserving animation and interaction state. The profile button opens the full set of portfolio details, including fields without a suitable place in the original. Forms and external navigation are restricted. The manual start and portfolio ZIP export are specific to the three built-in designs.
 
 For Elementor pages, Normie retains observed WordPress runtime scripts from compatible static mirrors even when styles are inlined. Older ZIPs missing those scripts can recover vertical scroll effects from saved Elementor settings in the isolated preview. The original ZIP and its historical verification report stay unchanged. Rebuild for a downloadable copy with the captured runtime.
 
@@ -79,7 +79,7 @@ The server saves account and credit records, clone selectors and field mappings,
 
 If a connection drops during matching, the same tab checks the original job before starting another request. Reload promptly. Completed results stay available for about three minutes on the running server. The tab keeps a temporary reference to the job without saving the résumé or interview answers. Reopening an unfinished interview may require a new upload.
 
-Each owner has 10 credits per UTC calendar month. A completed AI-generated draft costs one credit, including follow-up answers. Checking a clone, failed matches, edits and publishing cost no credits. The local ZIP builder remains a separate single-user tool.
+Each owner has 10 credits per UTC calendar month. A new manual draft or completed AI draft costs one credit, including follow-up answers. Previews, failed matches, edits, exports and publishing cost no credits. The local ZIP builder remains a separate single-user tool.
 
 ### Self-hosted portfolios
 

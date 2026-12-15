@@ -1,7 +1,7 @@
 import {pageData} from './page-data.mjs'
 import {remoteFiles,sceneAsset} from './remote-files.mjs'
 import {repairStiffScroll} from './scroll-compat.mjs'
-import {embeddedURLs,linkBundles,linkPage} from './playback-assets.mjs'
+import {assetDirectories,embeddedURLs,galleryImages,linkBundles,linkPage} from './playback-assets.mjs'
 import {createHash} from 'node:crypto'
 export function localPath(raw,origin){
  const u=new URL(raw)
@@ -10,7 +10,7 @@ export function localPath(raw,origin){
  if(/%(?:2f|5c|25|2e)/i.test(u.pathname))return null
  try{p=decodeURIComponent(u.pathname)}catch{return null}
  if(u.origin!==origin||u.username||u.password||p.length>205)return null
- if(!/^\/(?:[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\/)*[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\.[a-z0-9]+$/iu.test(p))return null
+ if(!/^\/(?:[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ]*\/)*[\p{L}\p{N}_@-][\p{L}\p{M}\p{N}\p{Pd}_@.,+~ ()]*\.[a-z0-9]+$/iu.test(p))return null
  if(!sceneAsset.test(p)&&!/\.(m?js|json|css|webmanifest|webp|avif|png|jpe?g|gif|ico|svg|woff2?|ttf|otf|mp4|mp3|ogg|webm|wav|vtt)$/i.test(p))return null
  if(p.split('/').some(part=>part.endsWith('.')||part.endsWith(' '))||/^\/(_next|__capture|api)\//i.test(p)||/\/(con|nul|prn|aux|lpt\d|com\d)([.\/]|$)/i.test(p))return null
  return p
@@ -196,10 +196,11 @@ export function archive(){
   const narrowIntro=docs[0]&&repairStiffScroll(docs[0].origin+docs[0].path,entries.get('/js/vars.js'),entries.get('/js/main-stiff.js'))
   if(narrowIntro)entries.set('/js/vars.js',narrowIntro)
   const hashes=linkBundles(entries,aliases,docs)
+  const dirs=assetDirectories(entries.keys())
   for(const d of docs){
    const raw=d.bytes.toString('utf8')
    const html=elementorFiles(raw,d.origin,entries)
-   const linked=linkPage(html,d.origin+d.path,path=>entries.has(path)||aliases.has(path),hashes)
+   const linked=linkPage(html,d.origin+d.path,path=>entries.has(path)||aliases.has(path),hashes,dirs)
    if(linked.html!==raw&&!raw.includes('\uFFFD'))d.bytes=Buffer.from(linked.html)
   }
   const decoder=[...entries.keys()].some(k=>k.endsWith('/basis_transcoder.wasm'))
@@ -285,17 +286,25 @@ export function archive(){
   })
   for (const code of inline) dependencies(pathname,code,pageURL,target)
   // Hydration can remove preload and prefetch links from the active DOM.
+  const connections = new Set()
   for(const d of docs){
    if(d.origin!==origin)continue
+   galleryImages(d.bytes.toString(),target)
    for(const [tag] of d.bytes.toString().matchAll(/<link\b[^>]{1,1800}>/gi)){
     if(target.size>=500)break
-    if(!/\brel=["'](?:prefetch|preload|modulepreload)["']/i.test(tag))continue
+    const rel=tag.match(/\brel=["'](icon|apple-touch-icon|prefetch|preload|modulepreload|preconnect)["']/i)?.[1]
+    if(!rel)continue
     const href=tag.match(/\bhref=["']([^"']+)["']/i)?.[1]
-    if(href)try{target.add(new URL(href.replaceAll('&amp;','&'),d.origin+d.path).href)}catch{}
+    if(href)try{
+     const url = new URL(href.replaceAll('&amp;','&'),d.origin+d.path)
+     if(rel.toLowerCase()==='preconnect')connections.add(url.origin)
+     else target.add(url.href)
+    }catch{}
    }
   }
   const variants=await page.evaluate(()=>[...new Set([...document.querySelectorAll('img[src],img[srcset],picture source[srcset]')].flatMap(img=>[img.src,...img.srcset.split(',').map(v=>v.trim().split(/\s+/)[0])]).filter(v=>v&&!v.startsWith('data:')))].slice(0,120))
   for(const ref of variants){try{target.add(new URL(ref,pageURL).href)}catch{}}
+  const cdnAssets = [...remote.missingImages(target), ...remote.missingFonts(connections)]
   const knownPaths = new Set([...target].map(value => value.split('?')[0]))
   for(const d of docs){
    if(d.origin!==origin)continue
@@ -327,6 +336,13 @@ export function archive(){
     if (!sceneAsset.test(key) && !supplementalFile.test(key)) continue
     requested.add(key)
     urls.push(url)
+   }
+   if (depth === 0) {
+    for (const url of cdnAssets) {
+     if (requested.size >= 100) break
+     requested.add(url)
+     urls.push(url)
+    }
    }
    if (!urls.length) break
    await page.evaluate(fetchSupplemental,urls)

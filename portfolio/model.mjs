@@ -33,7 +33,48 @@ export const templates = [
   ['Studio', 'Brand design', '#ffdbed', '#181b50', '#354dce', 'sans', 'split', 'ambient', 8.6, 900],
   ['Bridge', 'Career change', '#ebf4ef', '#153937', '#166356', 'serif', 'split', 'reveal', 6.9, 400],
   ['Debut', 'First job', '#eef0fb', '#232a40', '#335cb4', 'sans', 'stack', 'webgl', 7.2, 600],
+  [
+    'Afterglow',
+    'Motion & creative development',
+    '#191818',
+    '#fff8ee',
+    '#ff512d',
+    'mono',
+    'stack',
+    'ambient',
+    6,
+    500,
+    'motion',
+  ],
+  [
+    'Imprint',
+    'Portrait & web design',
+    '#faf9f7',
+    '#202020',
+    '#252525',
+    'sans',
+    'split',
+    'ambient',
+    9.5,
+    400,
+    'portrait',
+  ],
+  [
+    'Inkwell',
+    'Product & case studies',
+    '#ecebe7',
+    '#191a20',
+    '#323952',
+    'sans',
+    'grid',
+    'ambient',
+    10,
+    400,
+    'product',
+  ],
 ]
+// Existing projects keep their preset indices when the gallery changes.
+export const editions = templates.flatMap((template, index) => (template[10] ? [index] : []))
 export function preset(index) {
   const [name, , background, ink, accent, font, layout, motion, headingScale, weight] = templates[index]
   return {
@@ -45,6 +86,7 @@ export function preset(index) {
     motion,
     headingScale,
     weight,
+    ...(templates[index][10] ? { edition: templates[index][10] } : {}),
     align: ['Byline', 'Debut'].includes(name) ? 'center' : 'left',
     radius: ['Folio', 'Bridge', 'Debut'].includes(name) ? 18 : 0,
     columns: ['Source', 'Fieldnotes', 'Byline'].includes(name) ? 1 : 2,
@@ -66,6 +108,7 @@ export function link(value) {
 
 export function cleanTheme(raw = {}) {
   const theme = preset(0)
+  if (editions.some((index) => templates[index][10] === raw.edition)) theme.edition = raw.edition
   for (const key of ['background', 'ink', 'accent']) {
     if (typeof raw[key] === 'string' && /^#[a-f0-9]{6}$/i.test(raw[key])) theme[key] = raw[key]
   }
@@ -153,6 +196,11 @@ export function cleanProject(project) {
     }
   }
   if (!result.clone && project.templateEdits) result.templateEdits = cleanTemplateEdits(project.templateEdits)
+  if (!result.clone && result.theme.edition && project.reel != null) {
+    if (typeof project.reel !== 'string' || !/^[a-f0-9]{32}$/.test(project.reel))
+      throw Error('Check your video upload.')
+    result.reel = project.reel
+  }
   checkImages(fields, result.imageEdits, result.layers)
   return result
 }

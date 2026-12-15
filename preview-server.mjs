@@ -106,7 +106,7 @@ function sendPage(res, page, script, range) {
   }
   res.end()
 }
-function partial(range, length) {
+export function partial(range, length) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(range)
   if (!match || !length || (!match[1] && !match[2])) return null
   const start = match[1] ? Number(match[1]) : Math.max(0, length - Number(match[2]))

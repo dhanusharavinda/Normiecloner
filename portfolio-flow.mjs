@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { captureQueue, createQueue, QueueFullError } from './queue.mjs'
-import { templates, cleanProject } from './portfolio/model.mjs'
+import { templates, cleanProject, editions } from './portfolio/model.mjs'
+import { sampleText } from './portfolio/samples.mjs'
 import { completeMatch, MatchingError, normalizeTemplate, personalize } from './portfolio-ai.mjs'
 import { studioProvider } from './studio-provider.mjs'
 import { templateSource } from './portfolio-source.mjs'
@@ -93,6 +94,7 @@ function spareProjectLayers(elements, bindings, fields, edits) {
 }
 
 export function createFlow({
+  curatedOnly = false,
   read,
   hosted,
   mapper,
@@ -262,6 +264,8 @@ export function createFlow({
     const file = typeof body.file === 'string' ? body.file : ''
     const template = Number.isInteger(body.template) && !!templates[body.template]
     const imported = typeof body.catalogId === 'string' && !!body.catalogId
+    if (curatedOnly && !file && !imported && !editions.includes(body.template))
+      fail(400, 'Choose a portfolio template. Use the ZIP builder for website URLs.')
     if (
       Number(!!url) + Number(!!file) + Number(template) + Number(imported) !== 1 ||
       url.length > 4096 ||
@@ -319,6 +323,28 @@ export function createFlow({
     const source = sources.get(owner)
     if (!source || source.id !== body.sourceId || source.expires <= Date.now())
       fail(409, 'Prepare the clone or template again before matching.')
+    if (curatedOnly && !source.design.plan) fail(400, 'Choose a listed template to create a portfolio.')
+    if (body.manual === true) {
+      const { design } = source
+      if (!editions.includes(design.template) || source.round)
+        fail(400, 'Select a template to start editing.')
+      return run(owner, body, 'match', 'Opening editor', async (job) => {
+        const project = cleanProject({
+          theme: design.theme,
+          fields: sampleText(design.theme.edition),
+          generation: source.generation,
+        })
+        spend.run(owner, source.id, month(), design.theme.edition)
+        sources.delete(owner)
+        Object.assign(job, {
+          state: 'done',
+          project,
+          manual: true,
+          template: design.template,
+          remaining: left(owner),
+        })
+      })
+    }
     const ai = provider()
     if (!ai.id) fail(503, 'AI matching needs a configured server model.')
     if (!mapper && (body.provider !== ai.id || (source.provider && source.provider !== ai.id)))
@@ -361,6 +387,7 @@ export function createFlow({
               return match({
                 text,
                 elements: design.elements,
+                edition: design.theme?.edition,
                 questions,
                 answers: history,
                 final: source.round > 0,
@@ -448,7 +475,7 @@ export function createFlow({
               bindings,
               (design.plan?.omit ?? result.omit)?.filter((id) => !layers?.[id]),
             )
-          else spend.run(owner, source.id, period)
+          else spend.run(owner, source.id, period, design.theme?.edition ?? null)
         } catch {
           throw Object.assign(
             new MatchingError('The server could not save your matched portfolio. Please retry.'),

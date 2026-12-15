@@ -129,3 +129,204 @@ export function animate(doc) {
     dispose()
   }
 }
+
+export function animateEdition(doc) {
+  const view = doc.defaultView
+  const scene = doc.querySelector('canvas')
+  if (!scene) return () => {}
+  const reduced = view.matchMedia('(prefers-reduced-motion: reduce)')
+  const color = scene.dataset.color
+  const mode = scene.dataset.mode
+  const ctx = scene.getContext('2d')
+  if (!ctx) return () => {}
+  const intro = scene.closest('section')
+  const toggle = intro.querySelector('.inkSwitch')
+  const image = intro.querySelector('figure.face img')
+  const drops = []
+  let active = true,
+    visible = true,
+    frame,
+    last = -Infinity,
+    x = 0.5,
+    y = 0.5
+  let px = x,
+    py = y,
+    time = 0
+  function resize() {
+    const bounds = scene.getBoundingClientRect()
+    const scale = Math.min(2, view.devicePixelRatio, 1600 / Math.max(1, bounds.width))
+    scene.width = Math.max(1, Math.round(bounds.width * scale))
+    scene.height = Math.max(1, Math.round(bounds.height * scale))
+    draw()
+  }
+  // Sample the uploaded face once at print resolution, then move the
+  // viewing window with CSS. Never send image pixels to the language model.
+  function halftone(w, h) {
+    if (!image?.naturalWidth) return
+    const sample = doc.createElement('canvas')
+    const cols = (sample.width = Math.min(140, Math.ceil(w / 4)))
+    const rows = (sample.height = Math.ceil((cols * h) / w))
+    const source = sample.getContext('2d')
+    const ratio = Math.max(cols / image.naturalWidth, rows / image.naturalHeight)
+    const sw = image.naturalWidth * ratio,
+      sh = image.naturalHeight * ratio
+    source.drawImage(image, (cols - sw) / 2, (rows - sh) / 2, sw, sh)
+    const data = source.getImageData(0, 0, cols, rows).data
+    ctx.fillStyle = color
+    const step = w / cols
+    ctx.beginPath()
+    for (let j = 0; j < rows; j++)
+      for (let i = 0; i < cols; i++) {
+        const k = (j * cols + i) * 4
+        const shade = 1 - (data[k] * 0.2126 + data[k + 1] * 0.7152 + data[k + 2] * 0.0722) / 255
+        const r = Math.max(0, shade - 0.12) * step * 0.74
+        if (r < 0.25) continue
+        const cx = (i + (j % 2) * 0.5) * step,
+          cy = j * step
+        ctx.moveTo(cx + r, cy)
+        ctx.arc(cx, cy, r, 0, Math.PI * 2)
+      }
+    ctx.fill()
+  }
+  function emitters(w, h) {
+    const size = Math.max(1, w / 710)
+    ctx.fillStyle = color
+    for (let n = 0; n < 6; n++) {
+      const cx = (0.105 + 0.395 * (n % 3) + (px - 0.5) * 0.09) * w
+      const cy = ((n < 3 ? 0.163 : 0.829) + 0.035 * Math.sin(time + n) + (py - 0.5) * 0.07) * h
+      const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, w * 0.117)
+      glow.addColorStop(0, color + 'a0')
+      glow.addColorStop(1, color + '00')
+      ctx.fillStyle = glow
+      ctx.fillRect(cx - w * 0.12, cy - w * 0.12, w * 0.24, w * 0.24)
+      ctx.fillStyle = color
+      for (let i = -16; i <= 16; i++)
+        for (let j = -15; j <= 15; j++) {
+          const phase = time * 1.35 + n + i * 0.105 + j * 0.052
+          const depth = Math.cos(phase)
+          const dot = size * (1.15 + 0.48 * depth)
+          const dx = Math.sin(phase) * w * 0.049 + i * w * 0.0022
+          const dy = j * Math.min(w * 0.004, h * 0.0064) + Math.sin(i * 0.14 + n + time) * h * 0.034
+          ctx.fillRect(cx + dx, cy + dy, dot, dot)
+        }
+    }
+  }
+  function ink(w, h) {
+    // Draw a translucent, continuously changing bundle of ink filaments.
+    ctx.strokeStyle = color
+    ctx.lineWidth = Math.max(1.3, w / 480)
+    for (let i = 0; i < 76; i++) {
+      const phase = time * 0.58 + i * 0.009
+      const u = (px - 0.5) * w,
+        v = (py - 0.5) * h
+      const wave = Math.sin(phase) * w * 0.17
+      const offset = (i - 38) * h * 0.0025
+      ctx.globalAlpha = 0.034 + 0.105 * Math.pow(Math.sin(i * 0.135), 4)
+      ctx.beginPath()
+      ctx.moveTo(-0.15 * w, 0.2 * h + offset)
+      ctx.bezierCurveTo(
+        0.19 * w,
+        0.02 * h + v,
+        0.38 * w + wave,
+        h * 0.83 + offset,
+        0.49 * w + u * 0.36,
+        0.38 * h + offset,
+      )
+      ctx.bezierCurveTo(
+        0.69 * w + u * 0.6,
+        0.01 * h + wave * 0.4,
+        0.26 * w + wave,
+        0.99 * h + offset,
+        0.63 * w + wave * 0.32,
+        0.7 * h + v * 0.45,
+      )
+      ctx.bezierCurveTo(
+        0.76 * w + u * 0.34,
+        h * 0.51 + offset,
+        0.87 * w,
+        h * 0.95 + wave * 0.4,
+        1.14 * w,
+        h * 0.45 + offset,
+      )
+      ctx.stroke()
+    }
+    for (const drop of drops) {
+      const age = time - drop.time
+      if (age > 3) continue
+      const r = (age + 0.08) * w * 0.064
+      const cloud = ctx.createRadialGradient(drop.x * w, drop.y * h, 0, drop.x * w, drop.y * h, r)
+      cloud.addColorStop(0, color)
+      cloud.addColorStop(1, color + '00')
+      ctx.globalAlpha = (1 - age / 3) * 0.65
+      ctx.fillStyle = cloud
+      ctx.fillRect(drop.x * w - r, drop.y * h - r, r * 2, r * 2)
+    }
+    ctx.globalAlpha = 1
+  }
+  function draw() {
+    const w = scene.width,
+      h = scene.height
+    ctx.clearRect(0, 0, w, h)
+    if (mode === 'portrait') halftone(w, h)
+    else if (mode === 'motion') emitters(w, h)
+    else ink(w, h)
+  }
+  function point(event) {
+    const box = scene.getBoundingClientRect()
+    x = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width))
+    y = Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))
+    if (image && !reduced.matches) scene.style.clipPath = 'inset(' + y * 30 + '% 0 ' + (1 - y) * 28 + '%)'
+  }
+  function drop(event) {
+    if (event.target.closest('a,button') || !active || reduced.matches) return
+    point(event)
+    drops.push({ x, y, time })
+    if (drops.length > 8) drops.shift()
+  }
+  function tick(now) {
+    if (now - last > 33) {
+      time += Math.min(0.08, (now - last) / 1000)
+      last = now
+      px += (x - px) * 0.11
+      py += (y - py) * 0.11
+      draw()
+    }
+    frame = view.requestAnimationFrame(tick)
+  }
+  function play() {
+    view.cancelAnimationFrame(frame)
+    if (toggle) toggle.hidden = reduced.matches
+    if (mode !== 'portrait' && visible && active && !doc.hidden && !reduced.matches)
+      frame = view.requestAnimationFrame(tick)
+  }
+  const resizeObserver = new view.ResizeObserver(resize)
+  resizeObserver.observe(scene)
+  const observer = new view.IntersectionObserver((entries) => {
+    visible = entries[0].isIntersecting
+    play()
+  })
+  observer.observe(scene)
+  if (toggle)
+    toggle.onclick = () => {
+      active = !active
+      toggle.setAttribute('aria-pressed', String(active))
+      play()
+    }
+  image?.addEventListener('load', resize)
+  intro.addEventListener('pointermove', point)
+  if (mode === 'product') intro.addEventListener('pointerdown', drop)
+  reduced.addEventListener('change', play)
+  doc.addEventListener('visibilitychange', play)
+  resize()
+  play()
+  return () => {
+    resizeObserver.disconnect()
+    observer.disconnect()
+    image?.removeEventListener('load', resize)
+    intro.removeEventListener('pointermove', point)
+    intro.removeEventListener('pointerdown', drop)
+    doc.removeEventListener('visibilitychange', play)
+    reduced.removeEventListener('change', play)
+    view.cancelAnimationFrame(frame)
+  }
+}

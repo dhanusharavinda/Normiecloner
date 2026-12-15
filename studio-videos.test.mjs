@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
-import { strToU8, zipSync } from 'fflate'
+import { strToU8, unzipSync, zipSync } from 'fflate'
+import { editions, preset } from './portfolio/model.mjs'
 import { createVideos } from './studio-videos.mjs'
 
 async function temporary(t, close) {
@@ -67,6 +68,9 @@ test('storage quota, duplicate handling and expiry preserve published video', as
   )
   db.exec('UPDATE studio_videos SET used=0')
   for (const name of await readdir(folder)) await utimes(join(folder, name), 1, 1)
+  await videos.sweep()
+  assert.deepEqual(await readdir(folder), [id])
+  db.prepare('UPDATE sites SET project=?').run(JSON.stringify({ generation, reel: id }))
   await videos.sweep()
   assert.deepEqual(await readdir(folder), [id])
   db.exec('DELETE FROM sites')
@@ -176,4 +180,110 @@ test('video upload, seeking and publication stay scoped to the owner, clone and 
   await owner('unpublish', { version: site.version })
   assert.equal((await read(draft, id)).status, 200)
   assert.equal((await owner('me')).remaining, 8)
+})
+
+test('template exports preserve edits, isolate draft videos and revoke published reel URLs', async (t) => {
+  const { createStudio } = await import('./studio.mjs')
+  let studio
+  const server = createServer((req, res) => studio(req, res))
+  const directory = await temporary(t, async () => {
+    if (server.listening) await new Promise((resolve) => server.close(resolve))
+    studio?.close()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const configure = () => {
+    studio?.close()
+    studio = createStudio({ origin, directory, curatedOnly: true })
+  }
+  configure()
+  const api = origin + '/studio/api/'
+  const headers = { origin, 'x-studio': '1', 'content-type': 'application/json' }
+  const me = await fetch(api + 'me', { headers })
+  assert.equal((await me.json()).curatedOnly, true)
+  headers.cookie = me.headers.get('set-cookie').split(';')[0]
+  function post(action, body) {
+    const video = Buffer.isBuffer(body)
+    return fetch(api + action, {
+      method: 'POST',
+      headers: video ? { ...headers, 'content-type': 'video/mp4' } : headers,
+      body: video ? body : JSON.stringify(body),
+    })
+  }
+  async function job(action, input) {
+    const response = await post(action, { requestId: randomUUID(), ...input })
+    assert.equal(response.status, 200)
+    let data = await response.json()
+    for (let i = 0; i < 20 && data.state === 'working'; i++)
+      data = await (await fetch(api + 'job?id=' + data.id, { headers })).json()
+    return data
+  }
+  for (const request of [{ url: 'https://example.org/' }, { template: 0 }]) {
+    const rejected = await post('prepare', { ...request, requestId: randomUUID() })
+    assert.equal(rejected.status, 400)
+    assert.match((await rejected.json()).error, /portfolio template/i)
+  }
+  const source = await job('prepare', { template: editions[1] })
+  const { project } = await job('import', { manual: true, sourceId: source.id })
+  assert.ok(project.generation)
+  configure()
+  const invalid = { ...project, theme: preset(0) }
+  assert.equal((await post('export', { project: invalid })).status, 400)
+  assert.equal((await post('publish', { slug: 'films', version: null, project: invalid })).status, 400)
+  assert.equal(
+    (await post('export', { project: { ...project, layout: [{ field: 'name', id: 'e1' }] } })).status,
+    400,
+  )
+  project.theme = preset(editions[0])
+  project.fields.name = 'Ari & Kai'
+  project.fields.headline = 'I design <films>'
+  project.fields.resume = 'A private note'
+  project.fields.photo1 = 'data:image/jpeg;base64,/9j/2Q=='
+  project.reelURL = 'https://untrusted.example/reel'
+  const video = mp4(7)
+  const upload = await post('video?generation=' + project.generation, video)
+  assert.equal(upload.status, 200)
+  project.reel = (await upload.json()).id
+  const draft = origin + '/studio/video/' + project.generation + '/' + project.reel
+  assert.equal((await fetch(draft)).status, 404)
+  const stream = await fetch(draft, { headers: { ...headers, range: 'bytes=0-9' } })
+  assert.equal(stream.status, 206)
+  assert.deepEqual(Buffer.from(await stream.arrayBuffer()), video.subarray(0, 10))
+  const response = await post('export', { project })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'application/zip')
+  const files = unzipSync(new Uint8Array(await response.arrayBuffer()))
+  assert.deepEqual(Object.keys(files), ['index.html', 'reel.mp4'])
+  assert.deepEqual(Buffer.from(files['reel.mp4']), video)
+  const html = Buffer.from(files['index.html']).toString()
+  assert.match(html, /Ari &amp; Kai/)
+  assert.match(html, /&lt;films&gt;/)
+  assert.match(html, /<script>/)
+  assert.ok(html.includes(project.fields.photo1))
+  assert.ok(html.includes('src="reel.mp4"'))
+  assert.doesNotMatch(html, /A private note|untrusted\.example|\/studio\//)
+  assert.ok(!html.includes(project.generation))
+  assert.ok(!html.includes(project.reel))
+  const profile = await (await fetch(api + 'me', { headers })).json()
+  assert.equal(profile.remaining, 9)
+  assert.equal(profile.site, null)
+  const site = await (await post('publish', { slug: 'films', version: null, project })).json()
+  const page = await fetch(site.url)
+  const token = site.version.slice(0, 36)
+  const live = site.url + '?reel=' + token
+  assert.ok((await page.text()).includes('src="?reel=' + token + '"'))
+  assert.match(page.headers.get('content-security-policy'), /media-src 'self'/)
+  assert.equal((await fetch(live, { headers: { range: 'bytes=900-' } })).status, 416)
+  const tail = await fetch(live, { headers: { range: 'bytes=-5' } })
+  assert.equal(tail.status, 206)
+  assert.deepEqual(Buffer.from(await tail.arrayBuffer()), video.subarray(-5))
+  project.templateEdits = { reel: { hidden: true } }
+  const revised = await post('publish', { slug: 'films', version: site.version, project })
+  assert.equal(revised.status, 200)
+  assert.equal((await fetch(live)).status, 404)
+  const hidden = await revised.json()
+  assert.equal((await fetch(site.url + '?reel=' + hidden.version.slice(0, 36))).status, 404)
+  const plain = await post('export', { project })
+  assert.deepEqual(Object.keys(unzipSync(new Uint8Array(await plain.arrayBuffer()))), ['index.html'])
 })

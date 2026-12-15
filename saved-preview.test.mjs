@@ -86,7 +86,8 @@ test('saved preview links play the archive and reconnect once when the local ses
   }
   await page.locator('.entryActions a').first().click()
   await checkFrame('Captured / 1')
-  assert.equal(await page.locator('#useClone').getAttribute('href'), '/studio?clone=sample.zip')
+  assert.equal(await page.locator('#useClone').getAttribute('href'), '/studio?templates=1')
+  assert.match(await page.locator('#useClone').innerText(), /Browse portfolio templates/i)
   assert.equal(await page.locator('#editDesign').evaluate((a) => a.search), '?clone=sample.zip&edit=1')
   await page.selectOption('#pagePicker', '/page-2')
   await checkFrame('Captured /page-2 1')

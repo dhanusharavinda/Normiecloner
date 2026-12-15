@@ -10,32 +10,44 @@ import { preset, templates } from './portfolio/model.mjs'
 export function templateSource(index) {
   const theme = preset(index)
   const slots = [
-    ['header', 'strong', 'Display name'],
-    ['intro', 'span', 'Role'],
-    ['intro', 'h1', 'Headline'],
-    ['intro', 'p', 'Introduction'],
-    ['intro', 'img', 'Portrait'],
-    ['projects', 'h2', 'Selected work'],
-    ['projects', 'h3', 'Project one'],
-    ['projects', 'p', 'First project description'],
-    ['projects', 'a', 'Project link'],
-    ['projects', 'h3', 'Project two'],
-    ['projects', 'p', 'Second project description'],
-    ['projects', 'a', 'Project link'],
-    ['skills', 'p', 'Core skills'],
-    ['experience', 'p', 'Career history'],
-    ['education', 'p', 'Education'],
-    ['contact', 'a', 'Email'],
-    ['contact', 'a', 'Professional profile'],
+    ['header', 'strong', 'Display name', 'name'],
+    ['intro', 'span', 'Role', 'role'],
+    ['intro', 'h1', 'Headline', 'headline'],
+    ['intro', 'p', 'Introduction', 'bio'],
+    ['intro', 'img', 'Portrait', 'portrait'],
+    ['projects', 'h2', 'Selected work', 'section'],
+    ['projects', 'h3', 'Project one', 'title1'],
+    ['projects', 'p', 'First project description', 'body1'],
+    ['projects', 'a', 'Project link', 'link1'],
+    ['projects', 'h3', 'Project two', 'title2'],
+    ['projects', 'p', 'Second project description', 'body2'],
+    ['projects', 'a', 'Project link', 'link2'],
+    ['skills', 'p', 'Core skills', 'skills'],
+    ['experience', 'p', 'Career history', 'experience'],
+    ['education', 'p', 'Education', 'education'],
+    ['contact', 'a', 'Email', 'email'],
+    ['contact', 'a', 'Professional profile', 'profile'],
   ]
-  const elements = slots.map(([section, tag, text], i) => ({
+  if (theme.edition)
+    slots.push(
+      ['projects', 'img', 'First project image', 'photo1'],
+      ['projects', 'img', 'Second project image', 'photo2'],
+    )
+  const elements = slots.map(([section, tag, text, templateField], i) => ({
     id: 'e' + (i + 1),
     section,
     tag,
     text,
     kind: tag === 'img' ? 'image' : tag === 'a' ? 'link' : 'text',
+    ...(theme.edition ? { templateField } : {}),
   }))
-  return { host: templates[index][0], template: index, theme, elements }
+  const design = { host: templates[index][0], template: index, theme, elements }
+  if (theme.edition)
+    design.plan = {
+      bindings: Object.fromEntries(elements.map((slot) => [slot.id, slot.templateField])),
+      omit: [],
+    }
+  return design
 }
 
 // Preserve the verified build, including styles, motion and local assets.

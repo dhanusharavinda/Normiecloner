@@ -1,6 +1,6 @@
-import { templates, preset } from './model.mjs'
+import { templates, preset, editions } from './model.mjs'
 import { renderPage } from './render.mjs'
-import { animate } from './motion.mjs'
+import { animate, animateEdition } from './motion.mjs'
 import { mountClone } from './clone-view.mjs'
 import { templateCover, sampleFields } from './template-cover.mjs'
 
@@ -32,13 +32,13 @@ function presetPreview(index, host) {
       const link = event.target.closest('a')
       if (link && !link.getAttribute('href')?.startsWith('#')) event.preventDefault()
     })
-    stop = animate(doc)
+    stop = project.theme.edition ? animateEdition(doc) : animate(doc)
   }
   // Only built-in markup with fictional data goes into this frame. Mirror
   // the editor's CSP so trusted parent code can animate its WebGL canvas.
   frame.srcdoc = renderPage(project).replace(
     '<head>',
-    `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`,
+    `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`,
   )
   host.replaceChildren(frame)
   return () => {
@@ -120,7 +120,8 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
   }
   function render() {
     const query = $('gallerySearch').value.toLowerCase().trim()
-    const matches = [...items, ...builtins].filter(
+    const available = builtins.filter((item) => editions.includes(item.index) === !!user.curatedOnly)
+    const matches = [...items, ...available].filter(
       (item) =>
         (filter === 'all' ? item.kind !== 'draft' : filter === item.kind) &&
         (item.name + ' ' + item.description).toLowerCase().includes(query),
@@ -158,6 +159,11 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
       return button
     })
     const showingBuilds = filter === 'saved'
+    panel.classList.toggle('curated', !!user.curatedOnly && !showingBuilds)
+    $('gallerySearch').hidden = !!user.curatedOnly && !showingBuilds && !items.length
+    $('gallerySearch').placeholder = showingBuilds ? 'Search saved builds' : 'Search templates'
+    $('galleryTabs').querySelector('[data-filter=shared]').hidden =
+      !!user.curatedOnly && !items.some((item) => item.published)
     const visible = showingBuilds
       ? builds
           .filter((build) => [build.host, build.file].some((value) => value?.toLowerCase().includes(query)))
@@ -206,6 +212,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
   for (const tab of tabs)
     tab.onclick = () => {
       filter = tab.dataset.filter
+      $('gallerySearch').value = ''
       render()
     }
   $('gallerySearch').oninput = render
@@ -238,7 +245,8 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
     if (!leave()) return
     show('list', 'Template library')
     if (lastButton?.isConnected) lastButton.focus()
-    else $('gallerySearch').focus()
+    else if (!$('gallerySearch').hidden) $('gallerySearch').focus()
+    else $('galleryList').querySelector('button')?.focus()
     refresh()
   }
   function close() {
@@ -254,7 +262,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
   }
   $('galleryBack').onclick = browse
   $('closeGallery').onclick = close
-  $('browseTemplates').onclick = () => {
+  $('openTemplates').onclick = $('browseTemplates').onclick = () => {
     filter = 'all'
     $('gallerySearch').value = ''
     render()
@@ -474,10 +482,15 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
   return {
     init(me) {
       user = me
+      const managing =
+        user.canManageTemplates && (!user.curatedOnly || new URLSearchParams(location.search).has('manage'))
+      $('galleryTabs').querySelector('[data-filter=builtin]').hidden = !!user.curatedOnly
+      if (user.curatedOnly)
+        $('galleryTabs').querySelector('[data-filter=all]').textContent = 'Portfolio templates'
       $('galleryDock').append(panel)
-      $('galleryTabs').querySelector('[data-filter=draft]').hidden = !user.canManageTemplates
+      $('galleryTabs').querySelector('[data-filter=draft]').hidden = !managing
       $('galleryTabs').querySelector('[data-filter=saved]').hidden = user.hosted
-      $('galleryAdd').hidden = $('importTemplate').hidden = !user.canManageTemplates
+      $('galleryAdd').hidden = $('importTemplate').hidden = !managing
       $('galleryProvider').textContent = user.ai
         ? 'Page labels go to ' +
           (user.ai === 'openai' ? 'OpenAI' : 'your local model') +
@@ -500,6 +513,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
       if (dialog.open) message(err.message, true)
     },
     busy(value) {
+      $('openTemplates').disabled = value
       $('browseTemplates').disabled = $('importTemplate').disabled = value
       for (const edit of $('galleryList').querySelectorAll('article button')) edit.disabled = value
       $('buildTemplate').disabled = value || !user?.ai

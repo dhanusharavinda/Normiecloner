@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { templateSource } from './portfolio-source.mjs'
 import {
   MatchingError,
+  completeMatch,
   normalizeTemplate,
   personalize,
   templateFields,
@@ -55,6 +57,58 @@ function response(data) {
     output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(data) }] }],
   })
 }
+
+test('native editions use a short writing brief and apply at most two answers without remapping', async (t) => {
+  const provider = t.mock.method(globalThis, 'fetch')
+  const text = 'Nia Byrne\nCartographer\nCity Walk'
+  for (const [index, edition, tone, expected] of [
+    [10, 'motion', /showreel/, 'role'],
+    [11, 'portrait', /portrait-led/i, 'bio'],
+    [12, 'product', /case studies/, 'body1'],
+  ]) {
+    const design = templateSource(index)
+    assert.equal(design.theme.edition, edition)
+    assert.equal(new Set(Object.values(design.plan.bindings)).size, 19)
+    assert.deepEqual(validateTemplateMap(design.elements, design.plan), design.plan)
+    provider.mock.mockImplementation(async () =>
+      response({
+        selections: ['name', 'headline', 'title1'].map((field, id) => ({ field, lines: [id], quote: '' })),
+        rewrites: [],
+        questions: {
+          optional: [
+            { field: 'body2', question: 'What is your second project about?' },
+            { field: 'role', question: 'Which photo would you upload?' },
+            { field: expected, question: 'What should the introduction say about your contribution?' },
+            { field: 'profile', question: 'Which email or profile URL would you like to share?' },
+            { field: 'email', question: 'Which contact email should people use?' },
+          ],
+        },
+      }),
+    )
+    const result = await personalize(
+      { text, elements: design.elements, edition: design.theme.edition },
+      credentials,
+    )
+    assert.deepEqual(result.bindings, design.plan.bindings)
+    assert.deepEqual(
+      result.questions.map((q) => q.field),
+      [expected, 'profile'],
+    )
+    assert.match(result.questions[1].question, /profile URL/)
+    assert.doesNotMatch(result.questions[1].question, /email/)
+    const final = completeMatch(result, result.questions, ['I made the maps.', ''])
+    assert.equal(final.fields[expected], 'I made the maps.')
+    assert.equal(final.fields.profile, undefined)
+    assert.deepEqual(final.questions, [])
+    const payload = JSON.parse(provider.mock.calls.at(-1).arguments[1].body)
+    assert.match(payload.instructions, tone)
+    assert.deepEqual(Object.keys(JSON.parse(payload.input)), ['applicant', 'final'])
+    assert.deepEqual(payload.text.format.schema.required, ['selections', 'questions', 'rewrites'])
+    assert.equal(payload.text.format.schema.properties.questions.properties.optional.maxItems, 2)
+    assert.ok(payload.max_output_tokens <= 1600)
+  }
+  assert.equal(provider.mock.callCount(), 3)
+})
 
 test('one AI call normalizes a page into reusable fields while preserving decorative layers and controls', async (t) => {
   const provider = t.mock.method(globalThis, 'fetch', async () => response(proposal))

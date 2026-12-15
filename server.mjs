@@ -39,6 +39,7 @@ function history(){
  return [...unique.values()].sort((a,b)=>b.created-a.created)
 }
 const studio=createStudio({
+ curatedOnly:true,
  origin,directory:path.resolve('work',port===4177?'studio':'studio-qa'),
  resolveArchive:file=>path.join(rootFor(file),'downloads',file),
 })

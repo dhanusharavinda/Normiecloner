@@ -67,9 +67,64 @@ export function linkBundles(entries, aliases, docs) {
   return hashes
 }
 
+// Themes often pass a root URL into a scene loader, which then appends
+// the font or texture path. Only use directories backed by archived files.
+export function assetDirectories(paths) {
+  const dirs = new Set()
+  for (const path of paths) {
+    let end = path.lastIndexOf('/')
+    while (end > 0) {
+      const dir = path.slice(0, end)
+      if (dirs.has(dir)) break
+      dirs.add(dir)
+      end = path.lastIndexOf('/', end - 1)
+    }
+  }
+  return dirs
+}
+
+function localSettings(code, base, dirs) {
+  const origin = new URL(base).origin
+  return code.replace(
+    /("(?:assets?[_-]?(?:route|url|base|path)|theme[_-]?(?:route|url|path))"\s*:\s*")([^"]{1,512})(?=")/gi,
+    (match, key, value) => {
+      const raw = value.replaceAll('\\/', '/')
+      if (!raw.startsWith(origin + '/')) return match
+      const path = raw.slice(origin.length)
+      if (!/^\/[\w.-]+(?:\/[\w.-]+)*\/?$/.test(path) || !dirs.has(path.replace(/\/$/, ''))) return match
+      return key + (raw === value ? path : path.replaceAll('/', '\\/'))
+    },
+  )
+}
+
+// Gallery attributes can contain either a single URL or JSON strings
+// with escaped slashes. Preserve the surrounding JSON and other metadata.
+const mediaSetting =
+  /^data-(?:[\w-]*-)?(?:images?|videos?|audio|tracks?|gallery|media|src|poster|background|textures?)$/i
+function localMedia(value, resolve) {
+  return value.replace(/(^|["'])(https?:(?:\\?\/){2}[^"'<>\s]{1,2048})(?=$|["'])/gi, (match, quote, url) => {
+    const raw = url.replaceAll('\\/', '/')
+    if (!/\.(?:png|avif|webp|gif|svg|jpe?g|mp3|mp4|webm|wav|ogg|m4v)$/i.test(raw.split(/[?#]/, 1)[0])) return match
+    const path = resolve(raw)
+    return path ? quote + (url === raw ? path : path.replaceAll('/', '\\/')) : match
+  })
+}
+
+// Discover responsive variants that a desktop-only gallery leaves unloaded.
+// The capture queue validates same-origin paths, file types and fetch budgets.
+export function galleryImages(html, target) {
+  for (const [, name, , value] of html.matchAll(/\s(data-[\w-]{1,60})\s*=\s*(["'])([^<>]{1,8000}?)\2/gi)) {
+    if (target.size >= 500) break
+    if (!mediaSetting.test(name)) continue
+    localMedia(value.replaceAll('&quot;', '"').replaceAll('&amp;', '&'), (url) => {
+      if (target.size < 500 && /\.(?:png|avif|webp|gif|svg|jpe?g)$/i.test(url.split(/[?#]/, 1)[0])) target.add(url)
+    })
+  }
+}
+
 // Edit source spans instead of serializing the DOM. Framework hydration data,
 // inline strings, navigation links and arbitrary third-party URLs must survive.
-export function linkPage(html, base, has, hashes = new Map()) {
+export function linkPage(html, base, has, hashes = new Map(), dirs) {
   if (html.includes('\uFFFD')) return { html, repaired: false }
   const queue = [parse(html, { sourceCodeLocationInfo: true })]
   const edits = []
@@ -96,18 +151,25 @@ export function linkPage(html, base, has, hashes = new Map()) {
       } catch {}
     }
     const script = tag === 'script'
-    if (
-      (tag === 'style' || (script && attr(node, 'type') === 'module' && !attr(node, 'src'))) &&
-      loc.endTag
-    ) {
+    const inline = script && !attr(node, 'src')
+    const module = inline && attr(node, 'type') === 'module'
+    const type = attr(node, 'type') || 'text/javascript'
+    const settings = inline && dirs && /^(?:text\/javascript|application\/javascript|module)$/i.test(type)
+    if ((tag === 'style' || module || settings) && loc.endTag) {
       const start = loc.startTag.endOffset,
         end = loc.endTag.startOffset
       const code = html.slice(start, end)
-      const result = embeddedURLs(code, resolve, script)
+      let result = settings ? localSettings(code, base, dirs) : code
+      if (tag === 'style' || module) result = embeddedURLs(result, resolve, script)
       if (code !== result) {
         edits.push([start, end, result])
         if (script) repaired = true
       }
+    }
+    for (const { name, value } of node.attrs || []) {
+      if (!mediaSetting.test(name) || !loc.attrs?.[name]) continue
+      const updated = localMedia(value, resolve)
+      if (updated !== value) set(loc.attrs[name], name, updated)
     }
     const link =
       tag === 'link' &&

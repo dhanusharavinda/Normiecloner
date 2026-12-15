@@ -5,7 +5,7 @@ import { createStudio } from './studio.mjs'
 
 // Only this listener belongs behind the TLS proxy. The ZIP builder stays private.
 const config = hostedConfig()
-const studio = createStudio(config)
+const studio = createStudio({ ...config, curatedOnly: true })
 // Complete minification once before opening the production listener.
 await studio.warm()
 const server = createServer({ requestTimeout: 120000, headersTimeout: 10000 }, studio)

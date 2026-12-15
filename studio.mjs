@@ -4,6 +4,8 @@ import { mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createClones } from './studio-clones.mjs'
+import { downloadPortfolio } from './studio-export.mjs'
+import { serveVideo } from './studio-videos.mjs'
 import { createCatalog } from './studio-catalog.mjs'
 import { portfolioHost } from './preview-server.mjs'
 import { visitorPages } from './studio-public.mjs'
@@ -19,7 +21,7 @@ import { animatePortrait } from './portfolio/portrait.mjs'
 import { hasScene } from './portfolio/layout.mjs'
 import { cleanProject } from './portfolio/model.mjs'
 import { renderPage } from './portfolio/render.mjs'
-import { animate } from './portfolio/motion.mjs'
+import { animate, animateEdition } from './portfolio/motion.mjs'
 
 const root = import.meta.dirname
 const gzipAsync = promisify(compress)
@@ -49,6 +51,8 @@ const files = {
   '/studio/style.css': 'portfolio/style.css',
   '/studio/app.mjs': 'portfolio/app.mjs',
   '/studio/gallery.mjs': 'portfolio/gallery.mjs',
+  '/studio/editions.mjs': 'portfolio/editions.mjs',
+  '/studio/samples.mjs': 'portfolio/samples.mjs',
   '/studio/gallery.css': 'portfolio/gallery.css',
   '/studio/template-cover.mjs': 'portfolio/template-cover.mjs',
   '/studio/files.mjs': 'portfolio/files.mjs',
@@ -71,6 +75,10 @@ const files = {
   '/studio/sans.woff2': 'node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2',
   '/studio/mark.svg': 'normie.svg',
 }
+for (let index = 0; index < 9; index++)
+  files['/studio/sample-' + index + '.jpg'] = 'portfolio/sample-' + index + '.jpg'
+for (let index = 10; index <= 12; index++)
+  files['/studio/cover-' + index + '.jpg'] = 'portfolio/cover-' + index + '.jpg'
 
 function fail(status, message) {
   throw Object.assign(Error(message), { status })
@@ -105,13 +113,16 @@ function assets() {
         ? 'text/css'
         : filename.endsWith('.svg')
           ? 'image/svg+xml'
-          : filename.endsWith('.woff2')
-            ? 'font/woff2'
-            : 'text/html'
+          : filename.endsWith('.jpg')
+            ? 'image/jpeg'
+            : filename.endsWith('.woff2')
+              ? 'font/woff2'
+              : 'text/html'
     if (filename.startsWith('portfolio/') && filename.endsWith('.mjs')) {
       data = Buffer.from((await minify(data.toString(), { module: true })).code)
     }
-    return { mime, data, packed: await gzipAsync(data), tag: '"' + hash(data) + '"' }
+    const packed = mime === 'image/jpeg' ? data : await gzipAsync(data)
+    return { mime, data, packed, tag: '"' + hash(data) + '"' }
   }
   function load(path) {
     if (!cache.has(path))
@@ -153,6 +164,7 @@ export function createStudio({
   resolveArchive,
   curator = process.env.NORMIE_TEMPLATE_OWNER?.trim(),
   normalizer,
+  curatedOnly = false,
 }) {
   const base = new URL(origin)
   const hosted = base.protocol === 'https:'
@@ -163,14 +175,36 @@ export function createStudio({
     CREATE TABLE IF NOT EXISTS import_receipts(owner TEXT NOT NULL, request TEXT NOT NULL, month TEXT NOT NULL,
       PRIMARY KEY(owner,request));
     CREATE INDEX IF NOT EXISTS receipt_period ON import_receipts(owner,month);
+    CREATE TABLE IF NOT EXISTS studio_template_receipts(owner TEXT NOT NULL, request TEXT NOT NULL,
+      PRIMARY KEY(owner,request));
     CREATE TABLE IF NOT EXISTS sites(owner TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, version TEXT NOT NULL,
       project TEXT NOT NULL, html BLOB NOT NULL, packed BLOB NOT NULL);`)
   const auth = createAuth(db, { hosted, qa: base.port === '4187' })
   const probe = db.prepare('SELECT 1 FROM sites LIMIT 1')
   const used = db.prepare('SELECT COUNT(*) AS used FROM import_receipts WHERE owner=? AND month=?')
-  const credited = db.prepare('SELECT 1 FROM import_receipts WHERE owner=? AND request=?')
+  const credited = db.prepare(`SELECT t.request IS NOT NULL AS curated FROM import_receipts i
+    LEFT JOIN studio_template_receipts t USING(owner,request) WHERE i.owner=? AND i.request=?`)
   const spend = db.prepare('INSERT INTO import_receipts VALUES (?,?,?)')
+  const markTemplate = db.prepare('INSERT INTO studio_template_receipts VALUES (?,?)')
+  // Keep the original three-column receipts usable when reopening older
+  // projects. Record new guided builds and their credit atomically.
+  function spendTemplate(owner, request, period, edition) {
+    if (edition == null) return spend.run(owner, request, period)
+    db.exec('BEGIN')
+    try {
+      spend.run(owner, request, period)
+      markTemplate.run(owner, request)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
   const published = db.prepare('SELECT slug,version,project FROM sites WHERE owner=?')
+  const legacySite = db.prepare(`SELECT 1 FROM sites WHERE owner=? AND length(html)>0
+    AND json_extract(project,'$.theme.edition') IS NULL`)
+  const publicReel = db.prepare(`SELECT json_extract(project,'$.generation') AS generation,
+    json_extract(project,'$.reel') AS id FROM sites WHERE owner=? AND version=? AND instr(html,?)>0`)
   const siteOwner = db.prepare('SELECT owner FROM sites WHERE slug=?')
   const revision = db.prepare('SELECT version FROM sites WHERE owner=?')
   const live = db.prepare('SELECT owner,version,length(html)=0 AS interactive FROM sites WHERE slug=?')
@@ -188,6 +222,7 @@ export function createStudio({
   const clones = createClones(db, directory, domain, spend, catalog)
   const visitors = visitorPages(db, clones)
   const publishQueue = createQueue(4)
+  const downloadQueue = createQueue(4)
   // SQLite reads, writes and JSON serialization run on the event loop. When
   // many owners open or save image-heavy drafts together, yield to sockets
   // and status polls between small groups. Never hold a slot for an upload.
@@ -203,6 +238,7 @@ export function createStudio({
     clones.revoke(owner, version)
   }
   const flow = createFlow({
+    curatedOnly,
     catalog,
     normalizer,
     read: read || cloneReader({ hosted, domain, directory, resolveArchive }),
@@ -211,12 +247,13 @@ export function createStudio({
     hosted,
     mapper,
     left,
-    spend,
+    spend: { run: spendTemplate },
     credited,
     month,
   })
   const scriptFor = (fn) => '(' + fn.toString().replaceAll('\r\n', '\n') + ')(document)'
   const motionScript = scriptFor(animate)
+  const editionScript = scriptFor(animateEdition)
   const portraitScript = scriptFor(animatePortrait)
   const digest = hash(motionScript)
   function unavailable(res, status = 404) {
@@ -239,11 +276,18 @@ export function createStudio({
         '</p></main></html>',
     )
   }
-  async function serveSite(slug, req, res) {
+  async function serveSite(slug, req, res, url) {
     if (!validSlug.test(slug)) return unavailable(res)
     const gzip = acceptsGzip(req)
     const row = live.get(slug)
     if (!row) return unavailable(res)
+    if (url.searchParams.has('reel')) {
+      const token = row.version.slice(0, 36)
+      if (row.interactive || url.searchParams.get('reel') !== token) return res.writeHead(404).end()
+      // Only a reel present in this revision's rendered page is public.
+      const media = publicReel.get(row.owner, row.version, 'src="?reel=' + token + '"')
+      return serveVideo(req, res, media && clones.videos.playback(row.owner, media.generation)(media.id))
+    }
     if (row.interactive) {
       let page
       try {
@@ -265,12 +309,58 @@ export function createStudio({
     const publishedHash = row.version.split('.')[1] || digest
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'none'; script-src 'sha256-${publishedHash}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      `default-src 'none'; script-src 'sha256-${publishedHash}'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     )
     if (req.headers['if-none-match'] === tag) return res.writeHead(304).end()
     if (gzip) res.setHeader('Content-Encoding', 'gzip')
     if (req.method === 'HEAD') return res.end()
     res.end(staticPage.get(Number(gzip), slug).bytes)
+  }
+
+  function checkedProject(owner, raw, previous) {
+    let project
+    try {
+      project = cleanProject(raw)
+    } catch {
+      fail(400, 'Check your images, links and field lengths.')
+    }
+    if (!project.fields.name || !project.fields.headline)
+      fail(400, 'Add your name and headline to your portfolio.')
+    const receipt = project.generation && credited.get(owner, project.generation)
+    if (!receipt && (project.clone || project.reel || !previous || (curatedOnly && !legacySite.get(owner))))
+      fail(
+        409,
+        project.clone || !curatedOnly
+          ? 'Generate a portfolio with your résumé before publishing.'
+          : 'Create a portfolio from a template before publishing or downloading it.',
+      )
+    if (curatedOnly && receipt?.curated && (project.clone || !project.theme.edition || project.layout))
+      fail(400, 'Choose one of the available portfolio templates.')
+    return project
+  }
+
+  function renderTemplate(project, reelURL) {
+    const animated =
+      project.theme.edition != null
+        ? project.theme.motion !== 'none'
+        : !project.fields.portrait && ['webgl', 'ambient'].includes(project.theme.motion)
+    const script = hasScene(project)
+      ? portraitScript
+      : animated
+        ? project.theme.edition
+          ? editionScript
+          : motionScript
+        : ''
+    const html = Buffer.from(renderPage({ ...project, reelURL }, script))
+    return { html, script }
+  }
+
+  function download(owner, body, res) {
+    const project = checkedProject(owner, body.project, revision.get(owner))
+    if (project.clone) fail(400, 'Choose a portfolio template to download an edited site.')
+    const reel = project.reel && clones.videos.playback(owner, project.generation)(project.reel)
+    if (project.reel && !reel) fail(400, 'Upload your video again or remove it.')
+    return downloadPortfolio(res, renderTemplate, project, reel)
   }
 
   async function publish(action, owner, body, json) {
@@ -289,16 +379,7 @@ export function createStudio({
       fail(400, 'Use 3 to 32 letters, numbers or internal hyphens. Choose a non-reserved address.')
     const existing = siteOwner.get(slug)
     if (existing && existing.owner !== owner) fail(409, 'That address is taken. Choose another.')
-    let project
-    try {
-      project = cleanProject(body.project)
-    } catch {
-      fail(400, 'Check your images, links and field lengths.')
-    }
-    if (!project.fields.name || !project.fields.headline)
-      fail(400, 'Add your name and headline before publishing.')
-    if ((!previous || project.clone) && (!project.generation || !credited.get(owner, project.generation)))
-      fail(409, 'Generate a portfolio with your résumé before publishing.')
+    const project = checkedProject(owner, body.project, previous)
     if (project.clone) {
       const content = clones.lookup(owner, project.generation)
       clones.videos.validate(owner, project)
@@ -313,10 +394,10 @@ export function createStudio({
       if (previous) revoke(owner, previous.version)
       return json({ url: publicLink(slug), slug, version })
     }
-    const animated = !project.fields.portrait && ['webgl', 'ambient'].includes(project.theme.motion)
-    const script = hasScene(project) ? portraitScript : animated ? motionScript : ''
-    const html = Buffer.from(renderPage(project, script))
-    const version = randomUUID() + '.' + hash(script)
+    if (project.reel) clones.videos.validate(owner, project)
+    const token = randomUUID()
+    const { html, script } = renderTemplate(project, '?reel=' + token)
+    const version = token + '.' + hash(script)
     const packed = await gzipAsync(html, { level: 3 })
     // Another tab or owner could publish while native compression runs.
     if ((revision.get(owner)?.version ?? null) !== body.version)
@@ -345,14 +426,14 @@ export function createStudio({
       if (hostname !== base.host) {
         if (domain && portfolioHost(req, res)) return
         if (domain && hostname.endsWith('.' + domain) && path === '/' && get)
-          return await serveSite(hostname.slice(0, -domain.length - 1), req, res)
+          return await serveSite(hostname.slice(0, -domain.length - 1), req, res, url)
         return res.writeHead(404).end()
       }
       if (hosted && get && (path === '/healthz' || path === '/readyz')) {
         const ok = path === '/healthz' || handle.ready()
         return json({ ok }, ok ? 200 : 503)
       }
-      if (get && !domain && path.startsWith('/p/')) return await serveSite(path.slice(3), req, res)
+      if (get && !domain && path.startsWith('/p/')) return await serveSite(path.slice(3), req, res, url)
       res.setHeader('X-Robots-Tag', 'noindex, nofollow')
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
       res.setHeader(
@@ -364,6 +445,12 @@ export function createStudio({
       if (get && (path === '/' || path === '/studio/'))
         return res.writeHead(302, { Location: '/studio' }).end()
       if (get && Object.hasOwn(files, path)) return await serveAsset(path, req, res)
+      if (get && path.startsWith('/studio/video/')) {
+        const match = /^\/studio\/video\/([a-f0-9-]{36})\/([a-f0-9]{32})$/.exec(path)
+        const user = match && auth.current(req, res)
+        if (!user || !credited.get(user.id, match[1])) return res.writeHead(404).end()
+        return await serveVideo(req, res, clones.videos.playback(user.id, match[1])(match[2]))
+      }
       if (get && path.startsWith('/studio/template-cover/')) {
         const user = auth.current(req, res)
         const cover = user && catalog.cover(user.id, path.slice('/studio/template-cover/'.length))
@@ -388,6 +475,7 @@ export function createStudio({
           const job = flow.job(owner)
           return json({
             hosted,
+            curatedOnly,
             username: user.username,
             owner,
             remaining: left(owner),
@@ -428,8 +516,15 @@ export function createStudio({
       }
       if (action === 'video') {
         const generation = url.searchParams.get('generation')
-        clones.lookup(owner, generation)
+        if (!credited.get(owner, generation)) clones.lookup(owner, generation)
         return json(await clones.videos.upload(owner, generation, req))
+      }
+      if (action === 'export') {
+        return await downloadQueue(async () => {
+          if (req.destroyed && !req.complete) return
+          const body = await readBody(req, 1500000)
+          if (!res.destroyed) return download(owner, body, res)
+        })
       }
       if (action === 'play') {
         const { id } = await readBody(req, 2048)

@@ -15,9 +15,11 @@
       <a id="brand" href="/studio" aria-label="Normie"><img src="/studio/mark.svg" alt="" />normie</a>
       <h1>Portfolio studio</h1>
       <span id="saved" role="status"></span>
+      <button id="openTemplates" disabled>Templates</button>
       <button id="undo" aria-label="Undo edit" title="Undo (Ctrl+Z)" disabled>↶</button>
       <button id="redo" aria-label="Redo edit" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
       <button id="logout" hidden>Sign out</button>
+      <button id="downloadPortfolio" hidden>Download ZIP</button>
       <button class="primary" id="publish" disabled>Publish</button>
     </header>
     <main>
@@ -36,7 +38,9 @@
             <form id="import" autocomplete="off">
               <div id="source">
                 <h2>Choose your design</h2>
-                <p>Preview a template or paste a portfolio URL. You can add your résumé next.</p>
+                <p id="startHint">
+                  Preview a template or paste a portfolio URL. You can add your résumé next.
+                </p>
                 <button id="browseTemplates" type="button" disabled>Browse templates</button>
                 <label for="reference">Website URL</label>
                 <input id="reference" inputmode="url" placeholder="https://your-site.com" maxlength="4096" />
@@ -55,6 +59,7 @@
                   <option value="">Choose a template</option>
                 </select>
                 <button id="prepare" class="primary" type="submit" disabled>Clone and verify</button>
+                <a id="zipBuilder" href="/start" hidden>Capture a website as a ZIP ↗</a>
                 <button id="importTemplate" type="button" class="quiet" hidden>
                   + Import a template from a URL
                 </button>
@@ -65,8 +70,12 @@
               </div>
               <div id="upload" hidden>
                 <button id="editDesign" type="button" hidden>Edit design first</button>
-                <h2>Add your résumé</h2>
-                <p>AI will match your details to the elements in this design.</p>
+                <h2 id="uploadTitle">Add your résumé</h2>
+                <p id="uploadHint">AI will match your details to the elements in this design.</p>
+                <button id="manual" type="button" hidden>Edit the sample manually</button>
+                <p id="manualHint" class="hint" hidden>
+                  Or fill it with your résumé. Either option uses 1 credit. Editing and exports are free.
+                </p>
                 <label class="upload" for="file">
                   <strong id="fileName">Choose or drop a file</strong>
                   <span>PDF, DOCX or TXT · Up to 5 MB</span>
@@ -81,11 +90,21 @@
                   <p class="hint" id="count"></p>
                 </div>
                 <label
-                  >Portrait (optional)<input
-                    type="file"
-                    id="headshot"
-                    accept="image/jpeg,image/webp,image/png"
+                  ><span id="portraitLabel">Portrait (optional)</span
+                  ><input type="file" id="headshot" accept="image/jpeg,image/webp,image/png"
                 /></label>
+                <details id="projectMedia" hidden>
+                  <summary>Project images (optional)</summary>
+                  <label
+                    >First project<input id="firstPhoto" type="file" accept="image/jpeg,image/webp,image/png"
+                  /></label>
+                  <label
+                    >Second project<input
+                      id="secondPhoto"
+                      type="file"
+                      accept="image/jpeg,image/webp,image/png"
+                  /></label>
+                </details>
                 <button id="create" class="primary" type="submit" disabled>Match with AI</button>
                 <p class="hint" id="provider"></p>
                 <p class="hint" id="privacy">
@@ -124,6 +143,13 @@
           </div>
           <div id="content" hidden>
             <h2 id="detailsHeading">Portfolio details</h2>
+            <details id="reelTools" hidden>
+              <summary>Showreel</summary>
+              <label
+                >MP4 or WebM, up to 20 MB<input id="reelFile" type="file" accept="video/mp4,video/webm"
+              /></label>
+              <button type="button" id="removeReel" hidden>Remove video</button>
+            </details>
             <p id="questions"></p>
             <div id="elementEditor" hidden>
               <p class="hint" id="designNotice" hidden></p>
@@ -336,7 +362,7 @@
           <div id="cloneView" hidden></div>
           <iframe
             title="Your portfolio"
-            srcdoc="<!doctype html><html lang=en><head><meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'&quot;></head><body></body></html>"
+            srcdoc="<!doctype html><html lang=en><head><meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src 'none'; script-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'&quot;></head><body></body></html>"
           ></iframe>
         </div>
       </section>

@@ -45,7 +45,7 @@
 </defs></svg>
 <header><div class="bar">
 <a href="/" class="brand" aria-label="Normie home"><svg class="mark" viewBox="0 0 44 41" aria-hidden="true"><path fill="currentColor" d="M1 39V11C1 5.5 4.7 2 10.3 2h4.9l16.7 20.8L32 2h11v28c0 5.5-3.7 9-9.3 9h-4.9L12 18.2V39Z"/><path d="M1 39h11V18.2L1 28.3Zm31-37h11v10.7L32 22.8Z" fill="#ff583c"/></svg>normie</a>
-<nav aria-label="Main"><a href="/start" id="newTab">New build</a><a href="/dashboard" id="historyTab">Downloads</a><button id="guideBtn" aria-haspopup="dialog">How it works</button></nav>
+<nav aria-label="Main"><a href="/start" id="newTab">New build</a><a href="/studio?templates=1">Templates</a><a href="/dashboard" id="historyTab">Downloads</a><button id="guideBtn" aria-haspopup="dialog">How it works</button></nav>
 <div class="tools"><button id="searchBtn" aria-label="Search downloads" title="Search downloads"><svg><use href="#search"/></svg></button><button class="circle" id="theme" aria-label="Switch theme"><svg><use href="#moon"/></svg></button></div>
 </div></header>
 <main>
@@ -61,7 +61,7 @@
 </g></svg></h1></div>
 <form id="form">
 <div class="field"><svg aria-hidden="true"><use href="#link"/></svg><input name="url" type="text" required spellcheck="false" autocomplete="off" inputmode="url" autocapitalize="none" placeholder="Paste a website URL" aria-label="Website address" aria-describedby="hint error">
-<button type="submit" class="primary">Build project <svg><use href="#out"/></svg></button>
+<button type="submit" class="primary">Build ZIP <svg><use href="#out"/></svg></button>
 <svg class="sketch" viewBox="0 0 105 99" aria-hidden="true"><path d="M64 5c29 12 24 49-1 51-22 2-26-22-7-21 25 2 17 48-44 48m14-14L9 83l19 10"/></svg>
 </div>
 <div class="settings"><div class="scope" role="radiogroup" aria-label="Capture scope">
@@ -69,7 +69,7 @@
 <label><input type="radio" name="pages" value="5"><span><svg><use href="#layers"/></svg>Up to 5 pages</span></label></div>
 <label class="format"><svg><use href="#code"/></svg><select name="mode" aria-label="Export mode"><option value="interactive">Interactive</option><option value="static">Layout only</option></select><svg><use href="#chev"/></svg></label></div>
 <p class="note" id="hint">Only copy sites you have permission to use.</p>
-<a class="studioLink" href="/studio">Create a portfolio from a URL and résumé <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+<a class="studioLink" href="/studio?templates=1">Browse portfolio templates <svg aria-hidden="true"><use href="#arrow"/></svg></a>
 <p class="error" role="alert" id="error" hidden></p>
 </form></section>
 <section id="working" class="inner" hidden>
@@ -84,7 +84,7 @@
 <div id="resultActions">
 <a class="primary" id="editDesign" href="/studio" hidden>Edit design</a>
 <a class="primary" id="fastDownload" download><svg><use href="#down"/></svg>Download ZIP</a>
-<a class="studioLink" id="useClone" href="/studio">Make this my portfolio <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+<a class="studioLink" id="useClone" href="/studio?templates=1">Browse portfolio templates <svg aria-hidden="true"><use href="#arrow"/></svg></a>
 </div>
 <div id="facts"></div>
 <section id="studio" aria-label="Project preview">

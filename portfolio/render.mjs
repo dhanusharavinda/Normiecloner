@@ -1,4 +1,5 @@
 import { link } from './model.mjs'
+import { editionStyles } from './editions.mjs'
 import { hasScene, layoutCSS, measuredIntro, visualOrder } from './layout.mjs'
 import { cleanTemplateEdits, templateParts } from './template-model.mjs'
 
@@ -157,6 +158,7 @@ export function stylesheet(theme, project) {
   }` +
     (project?.layout?.length ? layoutCSS(project) : '') +
     (project && hasScene(project) ? sceneCSS : '') +
+    (theme.edition ? editionStyles(theme) : '') +
     (project?.templateEdits ? templateStyles(project.templateEdits) : '')
   )
 }
@@ -306,6 +308,96 @@ export function markup(project, preview = false) {
     t.order
       .map((key) => (blocks[key] ? blocks[key].replace('<section ', '<section id="' + key + '" ') : ''))
       .join('')
+  if (t.edition && !layout.length) {
+    const motion = t.edition === 'motion'
+    const portraitDesign = t.edition === 'portrait'
+    const ink = t.edition === 'product'
+    const words = headline.split(/\s+/)
+    const split = words.includes('&amp;') ? words.indexOf('&amp;') : Math.ceil(words.length / 2)
+    const lines = motion ? [headline] : [words.slice(0, split).join(' '), words.slice(split).join(' ')]
+    const sized = headline.length > 38 && !motion ? ' style="font-size:clamp(28px,6vw,105px)"' : ''
+    const statement = show('headline')
+      ? '<h1' +
+        sized +
+        '>' +
+        lines
+          .filter(Boolean)
+          .map((line) => '<span>' + line.replace(/^&amp; /, '<em>&amp;</em> ') + '</span>')
+          .join('') +
+        '</h1>'
+      : ''
+    const canvas = (mode) =>
+      '<canvas data-mode="' + mode + '" data-color="' + t.accent + '" aria-hidden="true"></canvas>'
+    const photo = picture('portrait', name, 'heroArt')
+    const face =
+      portraitDesign && photo
+        ? '<figure class="face heroArt">' +
+          photo +
+          (t.motion === 'none' ? '' : canvas('portrait')) +
+          '</figure>'
+        : ''
+    const names = name.split(/\s+/)
+    const echo =
+      motion && headerName
+        ? '<div class="echo" aria-hidden="true"><span>' +
+          names[0] +
+          '</span><span>' +
+          (names.slice(1).join(' ') || names[0]) +
+          '</span></div>'
+        : ''
+    const artwork = show('portrait') && t.motion !== 'none'
+    const toggle =
+      ink && artwork
+        ? '<button class="inkSwitch" type="button" aria-pressed="true">Motion</button><span class="inkHint">Move to stir the ink. Tap to add a drop.</span>'
+        : ''
+    const introText = show('introCopy')
+      ? '<div class="editionCopy">' + label + statement + (ink ? '' : summary) + '</div>'
+      : ''
+    const background = face || (!portraitDesign && artwork ? canvas(t.edition) : '')
+    const biography =
+      ink && (photo || (show('introCopy') && summary))
+        ? '<div class="bioPanel" id="about">' + photo + (show('introCopy') ? summary : '') + '</div>'
+        : ''
+    blocks.intro =
+      show('intro') && intro(echo + background + (motion ? photo : '') + introText + toggle) + biography
+    let reel = ''
+    if (show('reel') && project.reel) {
+      const src = project.reelURL || '/studio/video/' + project.generation + '/' + project.reel
+      reel =
+        '<figure class="reel"><video controls playsinline preload="metadata" src="' +
+        escape(src) +
+        '"></video></figure>'
+    } else if (show('reel') && motion && f.photo1 && show('photo1') && show('project1') && show('cards')) {
+      const second = show('project2') ? picture('photo2', '') : ''
+      reel =
+        '<figure class="reel">' +
+        picture('photo1', '') +
+        second +
+        '<figcaption>' +
+        escape(edits.reel?.text || 'Motion studies') +
+        '</figcaption></figure>'
+    }
+    if (show('projects') && reel)
+      blocks.projects =
+        '<section class="projects">' +
+        projectHeading +
+        reel +
+        '<div class="work">' +
+        projects +
+        '</div></section>'
+    const navigation =
+      (blocks.projects ? '<a href="#projects">Work</a>' : '') +
+      (biography && show('intro') ? '<a href="#about">About</a>' : '') +
+      contactLink
+    const top = show('header') ? '<header>' + headerName + '<nav>' + navigation + '</nav></header>' : ''
+    const bottom = show('footer')
+      ? '<footer>' +
+        footerName +
+        (blocks.intro && show('back') ? '<a href="#intro">' + caption('back') + '</a>' : '') +
+        '</footer>'
+      : ''
+    return '<main class="edition ' + t.edition + ' ' + t.motion + '">' + top + sections() + bottom + '</main>'
+  }
   if (scene) {
     const links = t.order.filter((key) => key !== 'intro' && blocks[key])
     const labels = {

@@ -1,4 +1,5 @@
 import { preset, templates } from './model.mjs'
+import { sampleText, samplePhotos } from './samples.mjs'
 import { markup, stylesheet } from './render.mjs'
 
 // Fictional examples for the gallery and full-size previews only.
@@ -116,6 +117,8 @@ const examples = {
 }
 
 export function sampleFields(index) {
+  const { edition } = preset(index)
+  if (edition) return { ...sampleText(edition), ...samplePhotos(edition) }
   const example = examples[templates[index][0]]
   return {
     ...example,
@@ -165,6 +168,12 @@ function drawStill(canvas) {
 }
 
 export function templateCover(index) {
+  if (preset(index).edition) {
+    const cover = document.createElement('img')
+    cover.alt = ''
+    cover.src = '/studio/cover-' + index + '.jpg'
+    return cover
+  }
   const cover = document.createElement('span')
   cover.inert = true
   cover.setAttribute('aria-hidden', 'true')

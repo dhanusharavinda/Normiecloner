@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { createWriteStream, renameSync, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, renameSync, statSync } from 'node:fs'
 import { mkdir, open, readdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { partial } from './preview-server.mjs'
 
 const maxBytes = 20 * 1024 * 1024
 const idPattern = /^[a-f0-9]{32}$/
@@ -73,11 +74,30 @@ async function hasVideo(file, type, length) {
 }
 
 function selected(project) {
+  if (project.reel && !project.clone) return new Set([project.reel])
   return new Set(
     Object.values(project.layers || {})
       .map((layer) => layer.video)
       .filter(Boolean),
   )
+}
+
+// Keep Studio's draft and published reels seekable without reading the whole
+// upload into memory. The caller resolves the owner or current publication.
+export async function serveVideo(req, res, video) {
+  if (!video) return res.writeHead(404).end()
+  const { length, file, type } = video
+  const range = req.headers.range
+  const bounds = range && partial(range, length)
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
+  res.setHeader('Accept-Ranges', 'bytes')
+  if (range && !bounds) return res.writeHead(416, { 'Content-Range': 'bytes */' + length }).end()
+  const [start, end] = bounds || [0, length - 1]
+  if (bounds) res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + length)
+  res.writeHead(bounds ? 206 : 200, { 'Content-Type': type, 'Content-Length': end - start + 1 })
+  if (req.method === 'HEAD') return res.end()
+  return pipeline(createReadStream(file, { start, end }), res)
 }
 
 export function createVideos(db, directory) {
@@ -96,9 +116,12 @@ export function createVideos(db, directory) {
   const current = db.prepare('SELECT 1 FROM sites WHERE owner=? AND version=?')
   const touch = db.prepare('UPDATE studio_videos SET used=? WHERE id=?')
   const expire = db.prepare(
-    'DELETE FROM studio_videos WHERE used < ? AND NOT EXISTS (' +
-      "SELECT 1 FROM sites, json_each(sites.project,'$.layers') AS layer WHERE sites.owner=studio_videos.owner " +
-      "AND json_extract(sites.project,'$.generation')=studio_videos.generation AND json_extract(layer.value,'$.video')=studio_videos.id)",
+    `DELETE FROM studio_videos WHERE used < ? AND NOT EXISTS (
+      SELECT 1 FROM sites WHERE sites.owner=studio_videos.owner
+      AND json_extract(sites.project,'$.generation')=studio_videos.generation
+      AND (json_extract(sites.project,'$.reel')=studio_videos.id OR EXISTS (
+        SELECT 1 FROM json_each(sites.project,'$.layers') AS layer
+        WHERE json_extract(layer.value,'$.video')=studio_videos.id)))`,
   )
   const exists = db.prepare('SELECT 1 FROM studio_videos WHERE id=?')
   const active = new Set()
@@ -165,9 +188,10 @@ export function createVideos(db, directory) {
   }
 
   function validate(owner, project) {
+    // Refresh the lease before compression yields to the expiry sweep.
+    const locate = playback(owner, project.generation)
     for (const id of selected(project)) {
-      const row = idPattern.test(id) && find.get(owner, project.generation, id)
-      if (!row || !available(id, row.bytes))
+      if (!locate(id))
         fail(400, 'A video is no longer available for this portfolio. Upload it again or reset the video.')
     }
   }

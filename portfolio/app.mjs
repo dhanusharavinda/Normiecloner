@@ -1,9 +1,10 @@
-import { limits, preset, templates, cleanProject, checkImages } from './model.mjs'
+import { limits, preset, templates, editions, cleanProject, checkImages } from './model.mjs'
+import { samplePhotos } from './samples.mjs'
 import { animatePortrait } from './portrait.mjs'
 import { mountClone } from './clone-view.mjs'
 import { hasScene } from './layout.mjs'
 import { markup, stylesheet } from './render.mjs'
-import { animate } from './motion.mjs'
+import { animate, animateEdition } from './motion.mjs'
 import { readResume, imageData } from './files.mjs'
 import { createInspector } from './inspector.mjs'
 import { templateTools } from './template-tools.mjs'
@@ -381,7 +382,10 @@ function paint() {
       css = doc.createElement('style')
       doc.head.append(css)
     }
-    const rules = stylesheet(view.theme, view)
+    // Keep the headline readable while the editor replaces the DOM on each keystroke.
+    const rules =
+      stylesheet(view.theme, view) +
+      (view.theme.edition && !sample ? '.edition h1 span{animation:none!important}' : '')
     if (css.textContent !== rules) css.textContent = rules
     const holder = doc.createElement('template')
     holder.innerHTML = markup(view, !f.name?.trim() || !f.headline?.trim())
@@ -392,6 +396,7 @@ function paint() {
     }
     const canvas = holder.content.querySelector('canvas')
     const keep =
+      !view.theme.edition &&
       canvas &&
       oldCanvas &&
       ['mode', 'color', 'photo', 'name', 'ink', 'portrait'].every(
@@ -399,9 +404,17 @@ function paint() {
       )
     if (keep) canvas.replaceWith(oldCanvas)
     else stopMotion()
+    const video = holder.content.querySelector('video')
+    const oldVideo = doc.querySelector('video')
+    if (video && oldVideo && video.src === oldVideo.src) video.replaceWith(oldVideo)
     doc.body.replaceChildren(holder.content)
     templateInspector.bind(doc)
-    if (!keep) stopMotion = hasScene(view) ? animatePortrait(doc) : animate(doc)
+    if (!keep)
+      stopMotion = hasScene(view)
+        ? animatePortrait(doc)
+        : view.theme.edition
+          ? animateEdition(doc)
+          : animate(doc)
     doc.documentElement.scrollTop = scroll
     reveal(document.activeElement.dataset.field)
   })
@@ -537,6 +550,18 @@ function sync() {
     if (control.type !== 'file') control.value = project.fields[field] || ''
   for (const button of selectAll('[data-image]')) button.hidden = !project.fields[button.dataset.image]
   for (const control of selectAll('[data-theme]')) control.value = project.theme[control.dataset.theme]
+  const edition = project.theme.edition
+  for (const field of ['layout', 'align'])
+    document.querySelector('[data-theme=' + field + ']').closest('label').hidden = !!edition
+  document.querySelector('[data-theme=columns]').closest('label').hidden = edition === 'portrait'
+  const motion = document.querySelector('[data-theme=motion]')
+  for (const option of motion.options)
+    option.hidden = !!edition && !['none', 'ambient'].includes(option.value)
+  motion.querySelector('[value=ambient]').textContent = edition ? 'Interactive' : 'Flowing lines'
+  document.querySelector('#style p.hint').hidden = !!edition
+  $('reelTools').hidden = !edition || !!project.clone
+  $('removeReel').hidden = !project.reel
+  if (user?.curatedOnly && !editions.includes(Number(selected))) selected = 'custom'
   $('look').value = selected
   $('look').querySelector('option[value="custom"]').hidden = selected !== 'custom'
   drawOrder()
@@ -575,16 +600,20 @@ let step = 'source',
   questionIndex,
   answers,
   uploaded = false
-let portrait, sample
+let portrait,
+  sample,
+  media = {}
 const gallery = createGallery({
   api,
   labels,
   choose(value) {
+    if (step !== 'source' || savedBuild?.staged) reset()
     $('template').value = value
     $('template').dispatchEvent(new Event('input'))
     prepare()
   },
   editBuild(file) {
+    if (step !== 'source' || savedBuild?.staged) reset()
     $('savedClone').value = file
     $('savedClone').dispatchEvent(new Event('input'))
     prepare(true)
@@ -626,7 +655,9 @@ function price() {
   $('prepare').textContent = template ? 'Use template' : file ? 'Open saved portfolio' : 'Clone and verify'
   $('prepare').disabled = localFile ? busy || filePending : !ready || !(hasURL || template)
   $('cost').textContent =
-    '1 credit per finished portfolio · ' + (user?.remaining ?? 0) + ' of 10 left this month'
+    (user?.curatedOnly ? '1 credit per new draft · ' : '1 credit per finished portfolio · ') +
+    (user?.remaining ?? 0) +
+    ' of 10 left this month'
   $('create').disabled = !ready || !uploaded || !text || tooLong || !user.ai
   $('excerpts').hidden = !uploaded
   $('count').textContent = tooLong
@@ -635,6 +666,16 @@ function price() {
   $('count').classList.toggle('error', tooLong)
   const locked = !user || busy || filePending || !canEdit()
   $('publish').disabled = locked || publishing
+  $('downloadPortfolio').hidden = !project.theme.edition || !!project.clone || !canEdit()
+  $('downloadPortfolio').disabled = locked || publishing
+  $('manual').disabled = !ready
+  $('reelFile').disabled = $('removeReel').disabled = locked
+  if (user?.curatedOnly) {
+    $('publish').hidden = design
+    $('rematch').hidden = true
+    if (design)
+      $('designNotice').textContent = 'Local ZIP preview. Use Templates to start a publishable portfolio.'
+  }
   $('publish').textContent = design ? 'Add résumé' : 'Publish'
   $('undo').disabled = locked || !undo.length
   $('redo').disabled = locked || !redo.length
@@ -696,7 +737,7 @@ function compare(visible) {
 $('compare').onclick = () => compare($('clonePreview').hidden)
 function reset() {
   gallery.clearSample()
-  if (source?.libraryName) $('template').value = ''
+  if (source?.libraryName || user.curatedOnly) $('template').value = ''
   if (savedBuild?.staged && beforeDesign) {
     if (saveTimer) persist()
     ;({ project, selected, savedBuild } = beforeDesign)
@@ -710,6 +751,9 @@ function reset() {
   $('clonePreview').hidden = true
   $('clonePreview').removeAttribute('src')
   $('headshot').value = $('answer').value = ''
+  $('firstPhoto').value = $('secondPhoto').value = ''
+  $('projectMedia').open = false
+  media = {}
   source = interview = answers = portrait = sample = null
   clearText()
   show('source')
@@ -898,6 +942,18 @@ async function follow(job, { editFirst, build }) {
   }
   if (job.state === 'ready') {
     source = job
+    const edition = editions.includes(job.template) && preset(job.template).edition
+    $('manual').hidden = $('manualHint').hidden = $('projectMedia').hidden = !edition
+    $('uploadTitle').textContent = edition ? 'Make it yours' : 'Add your résumé'
+    $('uploadHint').textContent =
+      {
+        motion:
+          'Lead with your specialty. Add a showreel in the editor or use two images for an animated preview.',
+        portrait: 'Choose a clear, front-facing photo for the interactive halftone portrait.',
+        product: 'Show two case studies. Add your project images below or replace them in the editor.',
+      }[edition] || 'AI will match your details to the elements in this design.'
+    $('portraitLabel').textContent =
+      edition === 'portrait' ? 'Which photo should appear in the headline? (optional)' : 'Portrait (optional)'
     $('sourceName').textContent = job.libraryName || job.host
     $('sourceInfo').textContent = job.libraryName
       ? 'Imported template · Sample content'
@@ -977,6 +1033,7 @@ async function follow(job, { editFirst, build }) {
     project = job.project
     savedBuild = undefined
   }
+  Object.assign(project.fields, media)
   if (portrait) project.fields.portrait = portrait
   selected = job.template === undefined ? 'custom' : String(job.template)
   $('summary').textContent = 'AI matched ' + job.matches + ' design elements to your portfolio.'
@@ -994,6 +1051,12 @@ async function follow(job, { editFirst, build }) {
   sync()
   show('complete')
   changed()
+  if (job.manual) {
+    tab('content')
+    $('summary').textContent = 'Sample content is ready to edit.'
+    note('This draft uses sample content. Replace the profile, projects and contact links before sharing.')
+  }
+  $('reelTools').open = project.theme.edition === 'motion'
   frame.contentDocument?.documentElement.scrollTo(0, 0)
 }
 async function runImport(task) {
@@ -1032,8 +1095,8 @@ async function openDesign(job, editFirst) {
   releaseClone()
   sync()
   $('clonePreview').hidden = true
-  show('upload')
-  if (editFirst) tab('content')
+  show(user.curatedOnly ? 'source' : 'upload')
+  if (editFirst || user.curatedOnly) tab('content')
   paint()
   history.replaceState(
     null,
@@ -1089,10 +1152,65 @@ async function prepare(editFirst = false) {
     await trackJob(body, editFirst)
   })
 }
+const photoInputs = [
+  ['portrait', 'headshot'],
+  ['photo1', 'firstPhoto'],
+  ['photo2', 'secondPhoto'],
+]
+// Display the real portrait treatment before the visitor commits a credit.
+// The files stay in the browser until a user chooses to export or publish.
+const previews = new WeakMap()
+function readPhoto(file) {
+  if (!previews.has(file)) previews.set(file, imageData(file))
+  return previews.get(file)
+}
+for (const [key, id] of photoInputs) {
+  const input = $(id)
+  input.onchange = async () => {
+    const target = sample
+    if (!target?.theme.edition || step !== 'upload') return
+    const file = input.files[0]
+    const fallback = samplePhotos(target.theme.edition)[key]
+    try {
+      const data = file ? await readPhoto(file) : fallback
+      if (target !== sample || file !== input.files[0]) return
+      target.fields[key] = data
+      note()
+      paint()
+      requestAnimationFrame(() => reveal(key))
+    } catch (err) {
+      if (target !== sample || file !== input.files[0]) return
+      input.value = ''
+      target.fields[key] = fallback
+      paint()
+      error(err)
+    }
+  }
+}
+async function preparePhotos(manual) {
+  const defaults = manual ? samplePhotos(preset(source.template).edition) : {}
+  const photos = {}
+  for (const [key, id] of photoInputs) {
+    let file = $(id).files[0]
+    if (!file && defaults[key]) {
+      const response = await fetch(defaults[key])
+      if (!response.ok) throw Error('Could not load sample photos. Try again.')
+      file = await response.blob()
+    }
+    if (file) photos[key] = await readPhoto(file)
+  }
+  checkImages(photos)
+  portrait = photos.portrait
+  media = photos
+}
+$('manual').onclick = () =>
+  runImport(async () => {
+    await preparePhotos(true)
+    await trackJob({ sourceId: source.id, manual: true })
+  })
 async function match() {
   await runImport(async () => {
-    const file = $('headshot').files[0]
-    if (!interview) portrait = file ? await imageData(file) : null
+    if (!interview) await preparePhotos(false)
     if (portrait && savedBuild?.staged)
       checkImages({ ...project.fields, portrait }, project.imageEdits, project.layers)
     await trackJob({
@@ -1154,6 +1272,75 @@ function address() {
   if (site && slug !== site.slug) $('address').textContent += ' · Your previous address will stop working.'
 }
 $('slug').oninput = address
+$('downloadPortfolio').onclick = async () => {
+  if (publishing || filePending || busy || !canEdit()) return
+  publishing = true
+  price()
+  note('Preparing the portfolio ZIP…')
+  try {
+    const response = await fetch('/studio/api/export', {
+      method: 'POST',
+      headers: { 'X-Studio': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: cleanProject(project) }),
+    })
+    if (!response.ok) throw Error((await response.json()).error || 'Could not download your portfolio.')
+    const anchor = document.createElement('a')
+    anchor.href = URL.createObjectURL(await response.blob())
+    anchor.download = 'portfolio.zip'
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(anchor.href), 60000)
+    note('ZIP ready. Extract the folder and open index.html to view your portfolio.')
+  } catch (err) {
+    error(err)
+  } finally {
+    publishing = false
+    price()
+  }
+}
+$('reelFile').onchange = async () => {
+  const file = $('reelFile').files[0]
+  if (!file || filePending || busy || !canEdit()) return
+  $('reelFile').value = ''
+  if (file.size > 20 * 1024 * 1024) return note('Choose a video up to 20 MB.', true)
+  filePending = true
+  price()
+  note('Uploading showreel…')
+  const generation = project.generation
+  try {
+    const response = await fetch('/studio/api/video?generation=' + encodeURIComponent(generation), {
+      method: 'POST',
+      headers: { 'X-Studio': '1', 'Content-Type': file.type },
+      body: file,
+    })
+    const data = await response.json()
+    if (!response.ok) throw Error(data.error || 'Video upload failed.')
+    if (project.generation !== generation) return
+    record()
+    project.reel = data.id
+    const edits = { ...project.templateEdits }
+    for (const id of ['projects', 'reel']) if (edits[id]?.hidden) edits[id] = { ...edits[id], hidden: false }
+    project.templateEdits = edits
+    sync()
+    changed()
+    requestAnimationFrame(() =>
+      frame.contentDocument?.querySelector('video')?.scrollIntoView({ block: 'center' }),
+    )
+    note('Showreel added. Unpublished uploads expire after seven days of inactivity.')
+  } catch (err) {
+    error(err)
+  } finally {
+    filePending = false
+    price()
+  }
+}
+$('removeReel').onclick = () => {
+  if (!project.reel || filePending) return
+  record()
+  delete project.reel
+  sync()
+  changed()
+  note('Video removed from the draft.')
+}
 $('publish').onclick = () => {
   if (savedBuild?.staged) {
     tab('start')
@@ -1297,6 +1484,26 @@ async function init() {
     return
   }
   user = me
+  const params = new URLSearchParams(location.search)
+  if (user.curatedOnly) {
+    document.body.classList.add('curatedStudio')
+    $('startHint').textContent = 'Pick a template, then edit the sample or fill it with your résumé.'
+    $('reference').hidden = document.querySelector('label[for=reference]').hidden = true
+    $('zipBuilder').hidden = user.hosted
+    $('privacy').textContent =
+      'Your résumé file stays in this browser. Published portfolios and uploaded videos are stored on the server.'
+    $('provider').textContent = ''
+  }
+  for (const picker of [$('template'), $('look')]) {
+    for (const option of [...picker.options]) {
+      if (
+        option.value &&
+        option.value !== 'custom' &&
+        editions.includes(Number(option.value)) !== !!user.curatedOnly
+      )
+        option.remove()
+    }
+  }
   gallery.init(user)
   $('brand').href = user.hosted ? '/studio' : '/start'
   $('logout').hidden = !user.hosted
@@ -1314,6 +1521,7 @@ async function init() {
   let incoming
   try {
     incoming = sessionStorage.getItem('normieReference')
+    if (user.curatedOnly) incoming = null
     if (incoming) {
       $('reference').value = incoming
       sessionStorage.removeItem('normieReference')
@@ -1362,7 +1570,7 @@ async function init() {
         ),
       )
     }
-    $('library').hidden = $('savedClone').options.length < 2
+    $('library').hidden = user.curatedOnly || $('savedClone').options.length < 2
     file = new URLSearchParams(location.search).get('clone')
     editFirst = new URLSearchParams(location.search).get('edit') === '1'
     if (file) {
@@ -1384,5 +1592,9 @@ async function init() {
       true,
     )
   else if (!incoming && canEdit()) tab('content')
+  if (!resume && !file && (params.has('templates') || params.has('manage'))) {
+    $('openTemplates').click()
+    history.replaceState(null, '', '/studio')
+  }
 }
 init().catch(error)
