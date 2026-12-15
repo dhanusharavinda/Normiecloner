@@ -104,14 +104,68 @@ async function studio(t, { read = async () => design, match = mapper } = {}) {
     async function request(action, body, status = 200) {
       const options = body ? { method: 'POST', body: JSON.stringify(body) } : {}
       const response = await fetch(api + action, { headers, ...options })
-      assert.equal(response.status, status, action)
+      if (Array.isArray(status)) assert.ok(status.includes(response.status), action + ' ' + response.status)
+      else assert.equal(response.status, status, action)
       assert.equal(response.headers.get('cache-control'), 'no-store')
       return response.json()
     }
     return { owner: me.owner, ...client(request) }
   }
-  return { origin, api, account }
+  return { origin, api, account, drain: handle.drain }
 }
+
+test('shutdown leaves a poll window for a recently completed match', async (t) => {
+  const { account, drain } = await studio(t)
+  const owner = await account()
+  await owner.generate(3, 'Ari\nDesigner')
+  assert.equal(await drain(), true)
+  assert.equal((await owner.request('me')).remaining, 9)
+})
+
+test('oversized chunked requests get a readable 413 without closing Studio', async (t) => {
+  const { origin, api } = await studio(t)
+  const session = await fetch(api + 'me', { headers: { 'x-studio': '1' } })
+  const cookie = session.headers.get('set-cookie').split(';')[0]
+  await session.text()
+  const req = request(api + 'prepare', {
+    method: 'POST',
+    headers: { cookie, origin, 'content-type': 'application/json', 'x-studio': '1' },
+  })
+  const reply = once(req, 'response')
+  req.write('{"url":"')
+  req.end('x'.repeat(20000) + '"}')
+  const [res] = await reply
+  assert.equal(res.statusCode, 413)
+  let text = ''
+  for await (const chunk of res) text += chunk
+  assert.match(JSON.parse(text).error, /too large/)
+})
+
+test('parallel template publishes protect the address and reject stale edits', async (t) => {
+  const { account } = await studio(t)
+  const owners = await Promise.all([account(), account()])
+  const projects = await Promise.all(
+    owners.map((owner, i) => owner.generate(3, 'Person ' + i + '\nDesigner')),
+  )
+  const publish = (owner, project, version) =>
+    owner.request('publish', { slug: 'shared', version, project }, [200, 409])
+  const claims = await Promise.all(owners.map((owner, i) => publish(owner, projects[i], null)))
+  const winner = claims.findIndex((claim) => claim.version)
+  assert.ok(winner >= 0)
+  assert.match(claims[1 - winner].error, /address is taken/)
+  const project = projects[winner]
+  const version = claims[winner].version
+  const edits = await Promise.all(
+    ['Painter', 'Writer'].map((headline) =>
+      publish(owners[winner], { ...project, fields: { ...project.fields, headline } }, version),
+    ),
+  )
+  assert.equal(edits.filter((edit) => edit.version).length, 1)
+  assert.match(edits.find((edit) => edit.error).error, /Another tab/)
+  const response = await fetch(claims[winner].url)
+  assert.equal(response.headers.get('etag'), '"' + edits.find((edit) => edit.version).version + '"')
+  assert.ok((await response.text()).includes(edits[0].version ? 'Painter' : 'Writer'))
+})
 
 test('reports actionable playback failures and successful rechecks without charging for verification', async (t) => {
   let attempts = 0

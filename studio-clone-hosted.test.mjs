@@ -4,8 +4,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { strToU8, zipSync } from 'fflate'
+import { closePortfolios } from './preview-server.mjs'
 import { createStudio } from './studio.mjs'
 
 test('hosted clones separate Studio, published pages and revocable wildcard playback origins', async (t) => {
@@ -58,8 +60,10 @@ test('hosted clones separate Studio, published pages and revocable wildcard play
     })
     req.end(body && JSON.stringify(body))
     const [res] = await once(req, 'response')
-    let data = ''
-    for await (const chunk of res) data += chunk
+    const chunks = []
+    for await (const chunk of res) chunks.push(chunk)
+    const bytes = Buffer.concat(chunks)
+    const data = (res.headers['content-encoding'] === 'gzip' ? gunzipSync(bytes) : bytes).toString()
     return { status: res.statusCode, headers: res.headers, data }
   }
   async function api(action, body) {
@@ -90,11 +94,19 @@ test('hosted clones separate Studio, published pages and revocable wildcard play
   }
   const site = await api('publish', { slug: 'ari', version: null, project })
   assert.equal(site.url, 'https://ari.' + domain)
-  const shell = await proxy(site.url)
+  const [shell, ...peers] = await Promise.all(
+    Array.from({ length: 12 }, (_, i) => proxy(site.url, i ? { 'accept-encoding': 'gzip' } : {})),
+  )
   assert.equal(shell.status, 200)
+  for (const peer of peers) {
+    assert.equal(peer.headers['content-encoding'], 'gzip')
+    assert.equal(peer.data, shell.data)
+    assert.equal(peer.headers['content-security-policy'], shell.headers['content-security-policy'])
+  }
   assert.doesNotMatch(shell.data, /Private replacement|private-asset/)
   assert.equal((await api('me')).site.project.layers.a0123456789ab.text, 'Private replacement')
-  const live = new URL(shell.data.match(/"url":"(https:\/\/play-[^"]+)"/)[1])
+  const playback = (response) => new URL(response.data.match(/"url":"(https:\/\/play-[^"]+)"/)[1])
+  const live = playback(shell)
   assert.notEqual(live.host, draft.host)
   assert.ok(shell.headers['content-security-policy'].includes('frame-src ' + live.origin + ';'))
   assert.equal((await proxy(site.url + '/studio/api/me')).status, 404)
@@ -115,10 +127,27 @@ test('hosted clones separate Studio, published pages and revocable wildcard play
     assert.equal((await proxy(url.origin + '/scene.js', internal)).status, 200)
     assert.equal((await proxy(url.origin + '/studio/api/me', internal)).status, 404)
   }
-  await api('unpublish', { version: site.version })
+  // Simulate playback expiry while the visitor shell is still cached.
+  closePortfolios(join(directory, 'playback') + sep)
+  assert.equal((await proxy(live, iframe)).status, 404)
+  const refreshed = await proxy(site.url)
+  const reopened = playback(refreshed)
+  assert.notEqual(reopened.host, live.host)
+  assert.ok(refreshed.headers['content-security-policy'].includes('frame-src ' + reopened.origin + ';'))
+  assert.equal((await proxy(reopened, iframe)).status, 200)
+  project.fields.headline = 'New work'
+  const update = await api('publish', { slug: site.slug, project, version: site.version })
+  assert.equal((await proxy(reopened, iframe)).status, 404)
+  const edited = await proxy(site.url, { 'accept-encoding': 'gzip' })
+  assert.match(edited.data, /<title>Ari \| New work<\/title>/)
+  assert.doesNotMatch(edited.data, /Private replacement|private-asset/)
+  const latest = playback(edited)
+  assert.notEqual(latest.host, reopened.host)
+  assert.equal((await proxy(latest, iframe)).status, 200)
+  await api('unpublish', { version: update.version })
   const removed = await proxy(site.url)
   assert.equal(removed.status, 404)
   assert.match(removed.data, /This portfolio is unavailable/)
   assert.doesNotMatch(removed.data, /Private replacement|Ari|Designer/)
-  assert.equal((await proxy(live, iframe)).status, 404)
+  assert.equal((await proxy(latest, iframe)).status, 404)
 })

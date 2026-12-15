@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { captureQueue, createQueue } from './queue.mjs'
+import { captureQueue, createQueue, QueueFullError } from './queue.mjs'
 import { templates, cleanProject } from './portfolio/model.mjs'
 import { completeMatch, MatchingError, personalize } from './portfolio-ai.mjs'
 import { studioProvider } from './studio-provider.mjs'
@@ -19,37 +19,57 @@ function fail(status, message) {
 function designs(read) {
   const cache = new Map(),
     pending = new Map()
-  return async (address, progress) => {
-    const key = hash(address)
+  function get(address, progress) {
     // A local file may have been replaced under the same name. Only
     // concurrent reads can share that result, never a later editor visit.
     const savedFile = address.startsWith('archive:')
-    if (cache.get(key)?.until > Date.now()) return cache.get(key).value
-    if (!pending.has(key)) {
-      const listeners = new Set([progress])
-      const notify = (status) => {
-        for (const listener of listeners) listener(status)
-      }
-      const task = captureQueue(
-        () => read(address, notify),
-        (pos) => notify('Queued for capture · ' + pos),
-      )
-        .then((value) => {
-          if (!value?.elements?.length || !value.preview?.length) throw Error('Empty capture')
-          if (!savedFile) {
-            cache.delete(key)
-            cache.set(key, { value, until: Date.now() + 600000 })
-            if (cache.size > 32) cache.delete(cache.keys().next().value)
-          }
-          return value
-        })
-        .finally(() => pending.delete(key))
-      pending.set(key, { task, listeners })
+    // The capture reader requests a canonical URL without its fragment.
+    // Keep distinct paths and query strings in separate cache entries.
+    const url = savedFile ? null : new URL(address)
+    if (url) url.hash = ''
+    const key = hash(url?.href ?? address)
+    const cached = cache.get(key)
+    if (cached?.until > Date.now()) return cached.value
+    const shared = pending.get(key)
+    if (shared) {
+      shared.listeners.add(progress)
+      progress(shared.status, shared.position)
+      return shared.task
     }
-    const group = pending.get(key)
-    group.listeners.add(progress)
+    const group = { listeners: new Set([progress]), status: 'Starting capture' }
+    const notify = (status, position) => {
+      group.status = status
+      group.position = position
+      for (const listener of group.listeners) listener(status, position)
+    }
+    group.task = captureQueue(
+      () => {
+        notify('Starting capture')
+        return read(address, notify)
+      },
+      (pos) => notify('Queued for capture · ' + pos, pos),
+    )
+      .then((capture) => {
+        if (!capture?.elements?.length || !capture.preview?.length) throw Error('Empty capture')
+        // Encode the preview once per capture, including on a hundred-way
+        // cache hit. The applicant interview only needs the measured design.
+        const { preview, ...design } = capture
+        const value = { design, preview: 'data:image/jpeg;base64,' + preview.toString('base64') }
+        if (!savedFile) {
+          cache.delete(key)
+          cache.set(key, { value, until: Date.now() + 600000 })
+          if (cache.size > 32) cache.delete(cache.keys().next().value)
+        }
+        return value
+      })
+      .finally(() => pending.delete(key))
+    pending.set(key, group)
     return group.task
   }
+  function expire(now) {
+    for (const [key, entry] of cache) if (entry.until <= now) cache.delete(key)
+  }
+  return { get, expire }
 }
 
 // A list with two matched projects and six old cards should not present
@@ -76,27 +96,44 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
   const sources = new Map(),
     jobs = new Map(),
     running = new Set(),
-    readDesign = designs(read)
+    captures = designs(read)
   let closed = false
   const provider = () => (mapper ? { id: 'openai' } : studioProvider(hosted))
   const openAIQueue = createQueue(3)
   const localQueue = createQueue(1)
-  const expiry = setInterval(() => {
-    for (const [owner, job] of jobs) if (job.expires < Date.now()) jobs.delete(owner)
+  function expire() {
+    const now = Date.now()
+    captures.expire(now)
+    for (const [owner, job] of jobs) if (job.expires <= now) jobs.delete(owner)
     for (const [owner, source] of sources)
-      if (source.expires < Date.now() && jobs.get(owner)?.state !== 'working') sources.delete(owner)
-  }, 60000)
+      if (source.expires <= now && jobs.get(owner)?.state !== 'working') sources.delete(owner)
+  }
+  const expiry = setInterval(expire, 60000)
   expiry.unref()
+
+  function job(owner) {
+    const current = jobs.get(owner)
+    if (current?.expires <= Date.now()) {
+      jobs.delete(owner)
+      return
+    }
+    return current
+  }
 
   function check(owner, body, stage) {
     if (closed) fail(503, 'Studio is shutting down. Try again shortly.')
     if (typeof body.requestId !== 'string' || !uuid.test(body.requestId)) fail(400, 'Invalid request ID.')
-    if (jobs.get(owner)?.expires < Date.now()) jobs.delete(owner)
-    const last = jobs.get(owner)
+    const last = job(owner)
     if (last?.id === body.requestId && last.stage === stage) return last
     if (credited.get(owner, body.requestId)) fail(409, 'This request has already completed.')
     if (last?.state === 'working') fail(409, 'Your previous request is still running.')
-    if (!last && jobs.size >= 256) fail(429, 'Too many requests. Try again shortly.')
+    // A private interview can outlive its short-lived result. Count each
+    // owner once and let existing owners finish even at the admission cap.
+    if (!last && !sources.has(owner) && jobs.size + sources.size >= 256) {
+      expire()
+      if (new Set([...jobs.keys(), ...sources.keys()]).size >= 256)
+        fail(429, 'Too many requests. Try again shortly.')
+    }
     if (!left(owner) && !(!hosted && stage === 'prepare' && body.file && stageClone))
       fail(429, 'All 10 credits used. You can still edit and publish.')
   }
@@ -108,6 +145,13 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       .then(() => task(job))
       .catch((error) => {
         job.state = 'failed'
+        if (error instanceof QueueFullError) {
+          job.message =
+            stage === 'prepare'
+              ? 'The capture queue is full. Try again shortly. No credit used.'
+              : 'AI matching is busy. Try again shortly. No credit used.'
+          return
+        }
         if (stage === 'prepare' && error instanceof VerificationError) {
           job.message = error.explanation + ' No credit used.'
           return
@@ -134,7 +178,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
                     : 'AI could not finish matching. Retry with your résumé or a shorter excerpt. No credit used.'
       })
       .finally(() => {
-        job.expires = Date.now() + (stage === 'prepare' ? ttl : 180000)
+        job.expires = Date.now() + (job.state === 'ready' ? ttl : 180000)
         running.delete(work)
       })
     running.add(work)
@@ -156,12 +200,14 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       fail(400, 'Choose one design source.')
     sources.delete(owner)
     return run(owner, body, 'prepare', template ? 'Preparing template' : 'Starting capture', async (job) => {
-      const design = template
-        ? templateSource(body.template)
-        : await readDesign(file ? 'archive:' + file : url, (status) => {
+      const { design, preview } = template
+        ? { design: templateSource(body.template) }
+        : await captures.get(file ? 'archive:' + file : url, (status, position) => {
             job.status = status
+            if (position) job.position = position
+            else delete job.position
           })
-      const { host, elements, preview } = design
+      const { host, elements } = design
       const staged = !hosted && file && design.archive && stageClone ? stageClone(owner, design) : null
       sources.set(owner, {
         id: job.id,
@@ -187,7 +233,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
           : {}),
         template: design.template,
         file: design.file,
-        preview: preview ? 'data:image/jpeg;base64,' + preview.toString('base64') : undefined,
+        preview,
       })
     })
   }
@@ -196,7 +242,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
     const prior = check(owner, body, 'match')
     if (prior) return prior
     const source = sources.get(owner)
-    if (!source || source.id !== body.sourceId || source.expires < Date.now())
+    if (!source || source.id !== body.sourceId || source.expires <= Date.now())
       fail(409, 'Prepare the clone or template again before matching.')
     const ai = provider()
     if (!ai.id) fail(503, 'AI matching needs a configured server model.')
@@ -235,6 +281,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
           completeMatch(source.mapping, questions, answers) ||
           (await queue(
             () => {
+              delete job.position
               job.status = source.round ? 'Applying your answers' : 'Matching your résumé to the design'
               return match({
                 text,
@@ -245,6 +292,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
               })
             },
             (pos) => {
+              job.position = pos
               job.status = 'Queued for AI matching · ' + pos
             },
           ))
@@ -343,6 +391,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       return provider().id
     },
     jobs,
+    job,
     prepare,
     generate,
     // Jobs continue after the HTTP response, including work still waiting

@@ -117,3 +117,15 @@ test('samples script-driven changes after scrolling', async (t) => {
   assert.equal(reference.theme.motion, 'reveal')
   assert.equal(reference.hasMotion, true)
 })
+
+test('samples delayed scroll reveals scheduled after the first animation frames', async (t) => {
+  fakeSite(t, () => ({
+    headers: { 'content-type': 'text/html' },
+    body:
+      '<!doctype html><h1>Welcome</h1><main style="height:200vh">Details</main>' +
+      '<script>onscroll = () => setTimeout(() => document.querySelector("main").style.opacity = ".65", 300)</script>',
+  }))
+  const reference = await readReference('https://portfolio.example/')
+  assert.equal(reference.theme.motion, 'reveal')
+  assert.equal(reference.hasMotion, true)
+})

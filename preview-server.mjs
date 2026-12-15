@@ -10,8 +10,13 @@ import { linkPage } from './playback-assets.mjs'
 import { repairElementorMotion } from './elementor-motion.mjs'
 import { repairStiffScroll } from './scroll-compat.mjs'
 import { savedSceneStill } from './saved-scene.mjs'
+import { createQueue } from './queue.mjs'
 
 const sessions = new Map()
+const maxPlaybacks = 256
+const catalogQueue = createQueue(6, maxPlaybacks)
+const pageQueue = createQueue(6, maxPlaybacks)
+const portfolioArchives = new Map()
 let pending = 0
 const maxIdle = 4 * 60 * 1000
 const expire = setInterval(() => {
@@ -50,6 +55,56 @@ async function readBytes(s, name, limit) {
     chunks.push(data)
   }
   return Buffer.concat(chunks)
+}
+// Share only the unpersonalized, immutable HTML. Keep the parent origin,
+// injected script, video permissions and reader token private to each session.
+const homePages = new Map()
+const maxHomeBytes = 48 * 1024 * 1024
+let homeBytes = 0
+function forgetHome(archive) {
+  const cached = homePages.get(archive)
+  if (cached) {
+    homeBytes -= cached.length
+    homePages.delete(archive)
+  }
+}
+function homePage(archive) {
+  const cached = homePages.get(archive)
+  if (cached) {
+    homePages.delete(archive)
+    homePages.set(archive, cached)
+    return cached
+  }
+  if (!archive.loading) {
+    archive.loading = pageQueue(async () => {
+      const name = archive.routes.get('/')
+      const bytes = archive.linked.get(name) || (await readBytes(archive, name, 8_000_000))
+      // Latin-1 gives a one-to-one byte offset even when UTF-8 text precedes the head.
+      const head = /<head(?:\s[^>]*)?>/i.exec(bytes.toString('latin1'))
+      const at = head ? head.index + head[0].length : 0
+      const page = { before: bytes.subarray(0, at), after: bytes.subarray(at), length: bytes.length }
+      if (archive.zip.isOpen) {
+        while (homeBytes + page.length > maxHomeBytes && homePages.size)
+          forgetHome(homePages.keys().next().value)
+        homePages.set(archive, page)
+        homeBytes += page.length
+      }
+      return page
+    }).finally(() => {
+      archive.loading = undefined
+    })
+  }
+  return archive.loading
+}
+function sendPage(res, page, script, range) {
+  const [start, end] = range || [0, page.length + script.length - 1]
+  let offset = 0
+  for (const chunk of [page.before, script, page.after]) {
+    if (chunk.length && offset <= end && offset + chunk.length > start)
+      res.write(chunk.subarray(Math.max(0, start - offset), end - offset + 1))
+    offset += chunk.length
+  }
+  res.end()
 }
 function partial(range, length) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(range)
@@ -95,12 +150,12 @@ async function serve(s, req, res) {
     video = s.portfolio.getVideo(path.slice('/__normie-video/'.length))
     if (!video) return deny(404)
   }
-  const route = s.routes.get(path) || s.routes.get(path.replace(/\/$/, ''))
+  const route = s.archive.routes.get(path) || s.archive.routes.get(path.replace(/\/$/, ''))
   const file = route || 'public' + path
-  const entry = s.entries.get(file)
+  const entry = s.archive.entries.get(file)
   if (!video && (!entry || entry.uncompressedSize > 512 * 1024 * 1024)) return deny(404)
   const decoder = file === 'public/__capture/classic-worker.js'
-  const scripts = s.interactive ? "'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:" : "'none'"
+  const scripts = s.archive.interactive ? "'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:" : "'none'"
   const policy = decoder
     ? "default-src 'none'; script-src 'self' blob: 'unsafe-eval'; connect-src 'self' blob:; worker-src 'none'; frame-ancestors 'none'"
     : "default-src 'none'; script-src " +
@@ -108,8 +163,12 @@ async function serve(s, req, res) {
       "; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; base-uri 'self'; frame-ancestors " +
       s.parent +
       "; form-action 'none'; sandbox allow-scripts allow-same-origin"
-  const override = s.linked.get(file)
-  const length = video?.length ?? override?.length ?? entry.uncompressedSize
+  const override = s.archive.linked.get(file)
+  const home = !video && s.portfolio && file === s.archive.routes.get('/') ? await homePage(s.archive) : null
+  if (s.closed) return deny(404)
+  const length = home
+    ? home.length + s.inject.length
+    : (video?.length ?? override?.length ?? entry.uncompressedSize)
   const type = video?.type || mime.lookup(file) || 'application/octet-stream'
   const headers = {
     'Content-Security-Policy': policy,
@@ -142,14 +201,26 @@ async function serve(s, req, res) {
     const range = bounds ? { start: bounds[0], end: bounds[1] } : {}
     return pipeline(createReadStream(video.file, range), res)
   }
+  if (home) return sendPage(res, home, s.inject, bounds)
   if (override) return res.end(bounds ? override.subarray(bounds[0], bounds[1] + 1) : override)
   // Media requests frequently abort while another ZIP entry is being read.
   // Use independent cancellable file streams instead of the shared ZIP reader queue.
   if (entry.isEncrypted() || ![0, 8].includes(entry.compressionMethod) || !entry.compressedSize)
     throw Error('Unsupported compression')
-  const { fileDataStart: start } = await s.zip.readLocalFileHeaderPromise(entry, { minimal: true })
+  const { fileDataStart: start } = await (entry.dataOffset ??= s.archive.zip.readLocalFileHeaderPromise(
+    entry,
+    {
+      minimal: true,
+    },
+  ))
   if (res.destroyed) return
-  const input = createReadStream(s.file, { start, end: start + entry.compressedSize - 1 })
+  // Studio stores compressed media verbatim. Seek directly to the requested
+  // byte instead of reading and discarding the entire prefix of every video.
+  if (entry.compressionMethod === 0) {
+    const [first, last] = bounds || [0, length - 1]
+    return pipeline(createReadStream(s.archive.file, { start: start + first, end: start + last }), res)
+  }
+  const input = createReadStream(s.archive.file, { start, end: start + entry.compressedSize - 1 })
   const streams = entry.compressionMethod === 8 ? [input, createInflateRaw()] : [input]
   bounds ??= [0, length - 1]
   async function* slice(chunks) {
@@ -163,32 +234,23 @@ async function serve(s, req, res) {
   }
   return pipeline(...streams, slice, res)
 }
-async function open(file, parent, portfolio) {
+async function catalog(file) {
   const zip = await openPromise(file, { autoClose: false, strictFileNames: true })
   const s = {
     file,
     zip,
-    parent,
     entries: new Map(),
     routes: new Map(),
     linked: new Map(),
-    key: randomUUID(),
-    used: Date.now(),
-  }
-  s.close = () => {
-    sessions.delete(s.key)
-    if (s.portfolio) {
-      playbackHosts.delete(s.host)
-      playbacks.delete(s.portfolio.id)
-    }
-    s.server?.close()
-    s.server?.closeAllConnections()
-    zip.close()
+    users: new Set(),
   }
   try {
     if (zip.entryCount > 30000) throw Error('Too many files')
     for await (const entry of zip.eachEntry()) s.entries.set(entry.fileName, entry)
-    zip.on('error', s.close)
+    zip.on('error', () => {
+      for (const user of s.users) user.close()
+      zip.close()
+    })
     s.interactive = s.entries.has('public/__capture/page-1.html')
     s.pages = []
     for (let i = 1; i <= 5; i++) {
@@ -260,44 +322,88 @@ async function open(file, parent, portfolio) {
       }
     }
     s.code = [...s.entries.keys()].filter((name) => sourceFile.test(name)).sort()
+    return s
+  } catch (error) {
+    zip.close()
+    throw error
+  }
+}
+
+// Only content-addressed portfolio ZIPs are immutable. Re-read ordinary
+// downloads and temporary verification files each time the user opens them.
+async function open(file, parent, portfolio) {
+  let lease
+  if (portfolio) {
+    lease = portfolioArchives.get(file)
+    if (!lease) {
+      lease = { loading: catalogQueue(() => catalog(file)), refs: 0 }
+      portfolioArchives.set(file, lease)
+    }
+    lease.refs++
+  }
+  let archive
+  try {
+    archive = await (lease?.loading || catalog(file))
+  } catch (error) {
+    if (lease && !--lease.refs) portfolioArchives.delete(file)
+    throw error
+  }
+  const s = { archive, parent, portfolio, key: randomUUID(), used: Date.now() }
+  archive.users.add(s)
+  s.close = () => {
+    if (s.closed) return
+    s.closed = true
+    sessions.delete(s.key)
     if (portfolio) {
-      if (!s.interactive || !s.pages.length) throw Error('Missing interactive capture')
-      const name = s.routes.get('/')
-      const html = s.linked.get(name)?.toString() || (await read(s, name, 8000000))
+      playbackHosts.delete(s.host)
+      if (playbacks.get(portfolio.id) === portfolio) playbacks.delete(portfolio.id)
+    }
+    s.server?.close()
+    s.server?.closeAllConnections()
+    archive.users.delete(s)
+    if (!lease || !--lease.refs) {
+      if (lease) portfolioArchives.delete(file)
+      forgetHome(archive)
+      archive.zip.close()
+    }
+  }
+  try {
+    if (portfolio) {
+      if (portfolio.revoked) throw revoked()
+      if (!s.archive.interactive || !s.archive.pages.length) throw Error('Missing interactive capture')
+      await homePage(archive)
       const code =
         typeof portfolio.script === 'function'
-          ? portfolio.script(await read(s, 'components/index/BlockDiv1.jsx', 4_000_000).catch(() => ''))
+          ? portfolio.script(await read(archive, 'components/index/BlockDiv1.jsx', 4_000_000).catch(() => ''))
           : portfolio.script
-      const inject = '<script>' + code + '</script>'
-      const head = /<head(?:\s[^>]*)?>/i
-      s.linked.set(
-        name,
-        Buffer.from(head.test(html) ? html.replace(head, (tag) => tag + inject) : inject + html),
-      )
-      s.portfolio = portfolio
+      s.inject = Buffer.from('<script>' + code + '</script>')
+      portfolio.script = undefined
+      if (portfolio.revoked || s.closed) throw revoked()
     }
     if (portfolio?.domain) {
       s.host = 'play-' + s.key + '.' + portfolio.domain
       s.base = 'https://' + s.host
       playbackHosts.set(s.host, s)
-    } else if (s.pages.length) {
+    } else if (s.archive.pages.length) {
       s.server = http.createServer((req, res) => serve(s, req, res).catch(() => res.destroy()))
       s.server.listen(0, '127.0.0.1')
       await once(s.server, 'listening')
       s.host = '127.0.0.1:' + s.server.address().port
       s.base = 'http://' + s.host
     }
+    if (portfolio?.revoked || s.closed) throw revoked()
+    if (portfolio) portfolio.close = s.close
     sessions.set(s.key, s)
     return {
       key: s.key,
       base: s.base,
-      pages: s.pages,
-      code: s.code,
-      interactive: s.interactive,
-      repaired: !!s.repaired,
-      elementorMotion: !!s.elementorMotion,
-      stiffScroll: !!s.stiffScroll,
-      ...(s.still ? { still: true } : {}),
+      pages: s.archive.pages,
+      code: s.archive.code,
+      interactive: s.archive.interactive,
+      repaired: !!s.archive.repaired,
+      elementorMotion: !!s.archive.elementorMotion,
+      stiffScroll: !!s.archive.stiffScroll,
+      ...(s.archive.still ? { still: true } : {}),
     }
   } catch (error) {
     s.close()
@@ -310,6 +416,17 @@ async function open(file, parent, portfolio) {
 // even on localhost where the editor and public page have the same parent.
 const playbacks = new Map(),
   playbackHosts = new Map()
+const revoked = () => Object.assign(Error('This portfolio is no longer available.'), { status: 404 })
+
+// Cached visitor shells can only be reused while their exact origin and
+// unpredictable preview token still refer to the current session.
+export function touchPortfolio(url) {
+  if (typeof url !== 'string') return false
+  const s = sessions.get(url.slice(-36))
+  if (!s?.portfolio || s.portfolio.revoked || url !== s.base + '/?preview=' + s.key) return false
+  s.used = Date.now()
+  return true
+}
 export function portfolioHost(req, res) {
   const session = playbackHosts.get(req.headers.host?.toLowerCase())
   if (!session) return false
@@ -317,31 +434,32 @@ export function portfolioHost(req, res) {
   return true
 }
 export async function playPortfolio(file, parent, { domain, script, generation, owner, version, getVideo }) {
-  const id = [file, parent, owner, generation, version].join('\n')
-  if (!playbacks.has(id)) {
-    if (playbacks.size >= 128)
+  const id = JSON.stringify([file, domain, parent, owner, generation, version])
+  let portfolio = playbacks.get(id)
+  if (!portfolio) {
+    if (playbacks.size >= maxPlaybacks)
       throw Object.assign(Error('Playback is busy. Please try again shortly.'), { status: 503 })
-    playbacks.set(
-      id,
-      open(file, parent, { id, domain, script, owner, version, getVideo }).catch((error) => {
-        playbacks.delete(id)
-        throw error
-      }),
-    )
+    portfolio = { id, file, domain, script, owner, version, getVideo }
+    playbacks.set(id, portfolio)
+    portfolio.loading = open(file, parent, portfolio).catch((error) => {
+      if (playbacks.get(id) === portfolio) playbacks.delete(id)
+      throw error
+    })
   }
-  const playback = await playbacks.get(id)
-  const session = sessions.get(playback.key)
-  session.used = Date.now()
-  return playback.base + '/?preview=' + playback.key
+  const playback = await portfolio.loading
+  const url = playback.base + '/?preview=' + playback.key
+  if (!touchPortfolio(url)) throw revoked()
+  return url
 }
 export function closePortfolios(directory, owner, version) {
-  for (const session of sessions.values()) {
+  for (const session of playbacks.values()) {
     if (
-      session.portfolio &&
       session.file.startsWith(directory) &&
-      (!owner || (session.portfolio.owner === owner && session.portfolio.version === version))
-    )
-      session.close()
+      (!owner || (session.owner === owner && session.version === version))
+    ) {
+      session.revoked = true
+      session.close?.()
+    }
   }
 }
 
@@ -355,9 +473,9 @@ export async function withArchivePreview(file, parent, inspect) {
     // The browser bridge buffers each response. Limit repeated reads to the
     // same aggregate budget as the hosted clone builder.
     session.budget = { requests: 1800, bytes: 240_000_000 }
-    const quality = JSON.parse(await read(session, 'quality.json', 4194304))
-    const tour = await read(session, 'TOUR.md', 65536)
-    const snapshot = () => read(session, 'components/index/BlockDiv1.jsx', 4_000_000).catch(() => '')
+    const quality = JSON.parse(await read(session.archive, 'quality.json', 4194304))
+    const tour = await read(session.archive, 'TOUR.md', 65536)
+    const snapshot = () => read(session.archive, 'components/index/BlockDiv1.jsx', 4_000_000).catch(() => '')
     return await inspect({ ...preview, quality: quality.summary, tour, snapshot })
   } finally {
     session.close()
@@ -369,8 +487,9 @@ export async function previewAPI(req, u, origin, resolve, send) {
     return send({}, undefined, 403)
   const op = u.searchParams.get('action')
   if (op === 'open') {
-    if (sessions.size - playbacks.size + pending >= 10)
-      return send({ error: 'Close an unused preview and try again.' }, undefined, 429)
+    let active = pending
+    for (const session of sessions.values()) if (!session.portfolio) active++
+    if (active >= 10) return send({ error: 'Close an unused preview and try again.' }, undefined, 429)
     const file = u.searchParams.get('file')
     if (!/^[\w.-]+\.zip$/.test(file)) return send({ error: 'Invalid project name' }, undefined, 400)
     pending++
@@ -388,10 +507,10 @@ export async function previewAPI(req, u, origin, resolve, send) {
   if (op === 'close') s.close()
   else if (op === 'code') {
     const name = u.searchParams.get('name')
-    if (!s.code.includes(name)) return send({ error: 'Unknown source file' }, undefined, 404)
-    if (s.entries.get(name).uncompressedSize > 2 * 1024 * 1024)
+    if (!s.archive.code.includes(name)) return send({ error: 'Unknown source file' }, undefined, 404)
+    if (s.archive.entries.get(name).uncompressedSize > 2 * 1024 * 1024)
       return send({ error: 'This file exceeds 2 MB. Download the ZIP to read it.' }, undefined, 413)
-    return send({ text: await read(s, name, 2097152) })
+    return send({ text: await read(s.archive, name, 2097152) })
   } else if (op !== 'keep') return send({}, undefined, 400)
   return send({ ok: true })
 }

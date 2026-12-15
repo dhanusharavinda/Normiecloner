@@ -1,12 +1,15 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, mkdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createClones } from './studio-clones.mjs'
 import { portfolioHost } from './preview-server.mjs'
-import { mountClone } from './portfolio/clone-view.mjs'
-import { gzip as compress, gzipSync } from 'node:zlib'
+import { visitorPages } from './studio-public.mjs'
+import { createQueue, QueueFullError } from './queue.mjs'
+import { gzip as compress } from 'node:zlib'
 import { promisify } from 'node:util'
+import { setImmediate as yieldToIO } from 'node:timers/promises'
 import { minify } from 'terser'
 import { createAuth } from './studio-auth.mjs'
 import { cloneReader, archiveDigest } from './portfolio-source.mjs'
@@ -14,7 +17,7 @@ import { createFlow } from './portfolio-flow.mjs'
 import { animatePortrait } from './portfolio/portrait.mjs'
 import { hasScene } from './portfolio/layout.mjs'
 import { cleanProject } from './portfolio/model.mjs'
-import { renderPage, escape } from './portfolio/render.mjs'
+import { renderPage } from './portfolio/render.mjs'
 import { animate } from './portfolio/motion.mjs'
 
 const root = import.meta.dirname
@@ -73,7 +76,8 @@ async function readBody(req, limit) {
   if (Number(req.headers['content-length']) > limit) fail(413, 'This request is too large.')
   const chunks = []
   let bytes = 0
-  for await (const chunk of req) {
+  // Keep the response socket open for a 413 on streamed requests.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length
     if (bytes > limit) fail(413, 'This request is too large.')
     chunks.push(chunk)
@@ -88,25 +92,36 @@ async function readBody(req, limit) {
 
 function assets() {
   const cache = new Map()
-  return async (path, req, res) => {
-    if (!cache.has(path)) {
-      const filename = files[path]
-      let data = readFileSync(join(root, filename))
-      const mime = path.endsWith('.mjs')
-        ? 'text/javascript'
-        : filename.endsWith('.css')
-          ? 'text/css'
-          : filename.endsWith('.svg')
-            ? 'image/svg+xml'
-            : filename.endsWith('.woff2')
-              ? 'font/woff2'
-              : 'text/html'
-      if (filename.startsWith('portfolio/') && filename.endsWith('.mjs')) {
-        data = Buffer.from((await minify(data.toString(), { module: true })).code)
-      }
-      cache.set(path, { mime, data, packed: gzipSync(data), tag: '"' + hash(data) + '"' })
+  async function build(path) {
+    const filename = files[path]
+    let data = await readFile(join(root, filename))
+    const mime = path.endsWith('.mjs')
+      ? 'text/javascript'
+      : filename.endsWith('.css')
+        ? 'text/css'
+        : filename.endsWith('.svg')
+          ? 'image/svg+xml'
+          : filename.endsWith('.woff2')
+            ? 'font/woff2'
+            : 'text/html'
+    if (filename.startsWith('portfolio/') && filename.endsWith('.mjs')) {
+      data = Buffer.from((await minify(data.toString(), { module: true })).code)
     }
-    const { mime, data, packed, tag } = cache.get(path)
+    return { mime, data, packed: await gzipAsync(data), tag: '"' + hash(data) + '"' }
+  }
+  function load(path) {
+    if (!cache.has(path))
+      cache.set(
+        path,
+        build(path).catch((error) => {
+          cache.delete(path)
+          throw error
+        }),
+      )
+    return cache.get(path)
+  }
+  async function serve(path, req, res) {
+    const { mime, data, packed, tag } = await load(path)
     res.setHeader('ETag', tag)
     res.setHeader('Cache-Control', 'private, no-cache')
     res.setHeader('Vary', 'Accept-Encoding')
@@ -121,6 +136,8 @@ function assets() {
     }
     res.end(data)
   }
+  serve.warm = () => Promise.all(Object.keys(files).map(load))
+  return serve
 }
 
 export function createStudio({ origin, domain = '', directory, read, mapper, resolveArchive }) {
@@ -142,8 +159,10 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const spend = db.prepare('INSERT INTO import_receipts VALUES (?,?,?)')
   const published = db.prepare('SELECT slug,version,project FROM sites WHERE owner=?')
   const siteOwner = db.prepare('SELECT owner FROM sites WHERE slug=?')
-  const live = db.prepare(
-    'SELECT owner,version, CASE WHEN length(html)=0 THEN project ELSE NULL END AS interactive, CASE WHEN ? THEN packed ELSE html END AS bytes FROM sites WHERE slug=?',
+  const revision = db.prepare('SELECT version FROM sites WHERE owner=?')
+  const live = db.prepare('SELECT owner,version,length(html)=0 AS interactive FROM sites WHERE slug=?')
+  const staticPage = db.prepare(
+    'SELECT CASE WHEN ? THEN packed ELSE html END AS bytes FROM sites WHERE slug=?',
   )
   const save = db.prepare(`INSERT INTO sites VALUES (?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
     slug=excluded.slug,version=excluded.version,project=excluded.project,html=excluded.html,packed=excluded.packed`)
@@ -153,6 +172,22 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const publicLink = (slug) => (domain ? 'https://' + slug + '.' + domain : origin + '/p/' + slug)
   const serveAsset = assets()
   const clones = createClones(db, directory, domain, spend)
+  const visitors = visitorPages(db, clones)
+  const publishQueue = createQueue(4)
+  // SQLite reads, writes and JSON serialization run on the event loop. When
+  // many owners open or save image-heavy drafts together, yield to sockets
+  // and status polls between small groups. Never hold a slot for an upload.
+  const profiles = createQueue(4, 256)
+  function profileTask(res, work) {
+    return profiles(async () => {
+      await yieldToIO()
+      if (!res.destroyed) return work()
+    })
+  }
+  function revoke(owner, version) {
+    visitors.forget(version)
+    clones.revoke(owner, version)
+  }
   const flow = createFlow({
     read: read || cloneReader({ hosted, domain, directory, resolveArchive }),
     saveClone: clones.saveClone,
@@ -191,55 +226,20 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   async function serveSite(slug, req, res) {
     if (!validSlug.test(slug)) return unavailable(res)
     const gzip = acceptsGzip(req)
-    const row = live.get(Number(gzip), slug)
+    const row = live.get(slug)
     if (!row) return unavailable(res)
     if (row.interactive) {
-      const project = JSON.parse(row.interactive)
-      // The public player only needs structural state for a removed layer.
-      // Keep its individual replacements in the owner's editor.
-      for (const [id, layer] of Object.entries(project.layers || {})) {
-        if (!layer.hidden) continue
-        project.layers[id] = { hidden: true, add: layer.add, order: layer.order }
-        delete project.edits?.[id]
-        delete project.imageEdits?.[id]
-      }
-      let view
+      let page
       try {
-        view = await clones.view(row.owner, project.generation, new URL(publicLink(slug)).origin, {
-          project,
-          version: row.version,
-        })
+        page = await visitors.get(row, new URL(publicLink(slug)).origin)
       } catch (error) {
         return unavailable(res, error.status === 404 ? 404 : 503)
       }
-      const data = JSON.stringify({ view, project }).replaceAll('<', '\\u003c')
-      const script =
-        'const {view,project}=' +
-        data +
-        ';(' +
-        mountClone.toString().replaceAll('\r\n', '\n') +
-        ')(document.querySelector("main"), view).paint(project,false)'
-      const html =
-        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' +
-        escape(project.fields.name + ' | ' + project.fields.headline) +
-        '</title><style>body{margin:0}main{display:block;width:100%;height:100dvh}</style></head>' +
-        '<body><main>' +
-        escape(project.fields.name) +
-        '</main><script>' +
-        script +
-        '</script></body></html>'
-      res.setHeader(
-        'Content-Security-Policy',
-        "default-src 'none'; script-src 'sha256-" +
-          hash(script) +
-          "'; style-src 'unsafe-inline'; frame-src " +
-          new URL(view.url).origin +
-          "; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-      )
+      res.setHeader('Content-Security-Policy', page.policy)
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
       res.setHeader('Vary', 'Accept-Encoding')
       if (gzip) res.setHeader('Content-Encoding', 'gzip')
-      return res.end(gzip ? await gzipAsync(html, { level: 3 }) : html)
+      return res.end(gzip ? page.packed : page.html)
     }
     const tag = '"' + row.version + '"'
     res.setHeader('ETag', tag)
@@ -253,9 +253,64 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
     )
     if (req.headers['if-none-match'] === tag) return res.writeHead(304).end()
     if (gzip) res.setHeader('Content-Encoding', 'gzip')
-    res.end(row.bytes)
+    if (req.method === 'HEAD') return res.end()
+    res.end(staticPage.get(Number(gzip), slug).bytes)
   }
 
+  async function publish(action, owner, body, json) {
+    const previous = revision.get(owner)
+    if ((previous?.version ?? null) !== body.version)
+      fail(409, 'Another tab changed this site. Reload to review the latest version.')
+    if (action === 'unpublish') {
+      if (previous) revoke(owner, previous.version)
+      remove.run(owner)
+      return json({ removed: true })
+    }
+    const slug = String(body.slug || '')
+      .trim()
+      .toLowerCase()
+    if (!validSlug.test(slug) || reserved.has(slug))
+      fail(400, 'Use 3 to 32 letters, numbers or internal hyphens. Choose a non-reserved address.')
+    const existing = siteOwner.get(slug)
+    if (existing && existing.owner !== owner) fail(409, 'That address is taken. Choose another.')
+    let project
+    try {
+      project = cleanProject(body.project)
+    } catch {
+      fail(400, 'Check your images, links and field lengths.')
+    }
+    if (!project.fields.name || !project.fields.headline)
+      fail(400, 'Add your name and headline before publishing.')
+    if ((!previous || project.clone) && (!project.generation || !credited.get(owner, project.generation)))
+      fail(409, 'Generate a portfolio with your résumé before publishing.')
+    if (project.clone) {
+      const content = clones.lookup(owner, project.generation)
+      clones.videos.validate(owner, project)
+      const slots = new Map(JSON.parse(content.slots).map(({ id, kind }) => [id, kind]))
+      if (
+        Object.keys(project.edits).some((id) => !['text', 'link'].includes(slots.get(id))) ||
+        Object.keys(project.imageEdits).some((id) => slots.get(id) !== 'image')
+      )
+        fail(400, 'Unknown element in this portfolio.')
+      const version = randomUUID()
+      save.run(owner, slug, version, JSON.stringify(project), Buffer.alloc(0), Buffer.alloc(0))
+      if (previous) revoke(owner, previous.version)
+      return json({ url: publicLink(slug), slug, version })
+    }
+    const animated = !project.fields.portrait && ['webgl', 'ambient'].includes(project.theme.motion)
+    const script = hasScene(project) ? portraitScript : animated ? motionScript : ''
+    const html = Buffer.from(renderPage(project, script))
+    const version = randomUUID() + '.' + hash(script)
+    const packed = await gzipAsync(html, { level: 3 })
+    // Another tab or owner could publish while native compression runs.
+    if ((revision.get(owner)?.version ?? null) !== body.version)
+      fail(409, 'Another tab changed this site. Reload to review the latest version.')
+    const holder = siteOwner.get(slug)
+    if (holder && holder.owner !== owner) fail(409, 'That address is taken. Choose another.')
+    save.run(owner, slug, version, JSON.stringify(project), html, packed)
+    if (previous) revoke(owner, previous.version)
+    return json({ url: publicLink(slug), slug, version })
+  }
   async function handle(req, res) {
     const json = (data, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -305,27 +360,30 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       if (!user) fail(401, 'Sign in to continue.')
       const owner = user.id
       if (get && action === 'me') {
-        const site = published.get(owner)
-        return json({
-          hosted,
-          username: user.username,
-          owner,
-          remaining: left(owner),
-          ai: flow.ai,
-          domain,
-          job: flow.jobs.get(owner)?.state === 'working' ? flow.jobs.get(owner).id : null,
-          site: site
-            ? {
-                url: publicLink(site.slug),
-                slug: site.slug,
-                version: site.version,
-                project: JSON.parse(site.project),
-              }
-            : null,
+        return await profileTask(res, () => {
+          const site = published.get(owner)
+          const job = flow.job(owner)
+          return json({
+            hosted,
+            username: user.username,
+            owner,
+            remaining: left(owner),
+            ai: flow.ai,
+            domain,
+            job: job?.state === 'working' ? job.id : null,
+            site: site
+              ? {
+                  url: publicLink(site.slug),
+                  slug: site.slug,
+                  version: site.version,
+                  project: JSON.parse(site.project),
+                }
+              : null,
+          })
         })
       }
       if (get && action === 'job') {
-        const job = flow.jobs.get(owner)
+        const job = flow.job(owner)
         if (!job || job.id !== url.searchParams.get('id')) fail(404, 'Import expired. Try again.')
         return json(job)
       }
@@ -352,60 +410,23 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       }
       if (action === 'prepare') return json(flow.prepare(owner, await readBody(req, 18000)))
       if (action === 'import') return json(flow.generate(owner, await readBody(req, 135000)))
-      if (!['publish', 'unpublish'].includes(action)) return res.writeHead(404).end()
-      const body = await readBody(req, 1500000)
-      const previous = published.get(owner)
-      if ((previous?.version ?? null) !== body.version)
-        fail(409, 'Another tab changed this site. Reload to review the latest version.')
+      // Owners should be able to revoke a link even when every upload slot is occupied.
       if (action === 'unpublish') {
-        if (previous) clones.revoke(owner, previous.version)
-        remove.run(owner)
-        return json({ removed: true })
+        const body = await readBody(req, 4096)
+        return await profileTask(res, () => publish(action, owner, body, json))
       }
-      const slug = String(body.slug || '')
-        .trim()
-        .toLowerCase()
-      if (!validSlug.test(slug) || reserved.has(slug))
-        fail(400, 'Use 3 to 32 letters, numbers or internal hyphens. Choose a non-reserved address.')
-      const existing = siteOwner.get(slug)
-      if (existing && existing.owner !== owner) fail(409, 'That address is taken. Choose another.')
-      let project
-      try {
-        project = cleanProject(body.project)
-      } catch {
-        fail(400, 'Check your images, links and field lengths.')
-      }
-      if (!project.fields.name || !project.fields.headline)
-        fail(400, 'Add your name and headline before publishing.')
-      if ((!previous || project.clone) && (!project.generation || !credited.get(owner, project.generation)))
-        fail(409, 'Generate a portfolio with your résumé before publishing.')
-      if (project.clone) {
-        const content = clones.lookup(owner, project.generation)
-        clones.videos.validate(owner, project)
-        const slots = JSON.parse(content.slots)
-        if (
-          Object.keys(project.edits).some(
-            (id) => !slots.some((slot) => slot.id === id && ['text', 'link'].includes(slot.kind)),
-          ) ||
-          Object.keys(project.imageEdits).some(
-            (id) => !slots.some((slot) => slot.id === id && slot.kind === 'image'),
-          )
-        )
-          fail(400, 'Unknown element in this portfolio.')
-        const version = randomUUID()
-        save.run(owner, slug, version, JSON.stringify(project), Buffer.alloc(0), Buffer.alloc(0))
-        if (previous) clones.revoke(owner, previous.version)
-        return json({ url: publicLink(slug), slug, version })
-      }
-      const animated = !project.fields.portrait && ['webgl', 'ambient'].includes(project.theme.motion)
-      const script = hasScene(project) ? portraitScript : animated ? motionScript : ''
-      const html = Buffer.from(renderPage(project, script))
-      const version = randomUUID() + '.' + hash(script)
-      save.run(owner, slug, version, JSON.stringify(project), html, gzipSync(html, { level: 3 }))
-      if (previous) clones.revoke(owner, previous.version)
-      return json({ url: publicLink(slug), slug, version })
+      if (action !== 'publish') return res.writeHead(404).end()
+      return await publishQueue(async () => {
+        if (req.destroyed && !req.complete) return
+        const body = await readBody(req, 1500000)
+        return profileTask(res, () => publish(action, owner, body, json))
+      })
     } catch (error) {
       if (res.headersSent) return res.end()
+      if (error instanceof QueueFullError) {
+        res.setHeader('Retry-After', '5')
+        return json({ error: 'Studio is busy. Please try again shortly.' }, 429)
+      }
       const known = [400, 401, 403, 404, 409, 413, 415, 429, 503].includes(error.status)
       return json(
         { error: known ? error.message : 'Could not finish the request. Please try again.' },
@@ -415,6 +436,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   }
   let closed = false,
     draining = false
+  handle.warm = serveAsset.warm
   handle.ready = () => {
     if (closed || draining || !flow.ai) return false
     try {
@@ -426,13 +448,15 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   }
   handle.drain = async () => {
     draining = true
-    const pending = [...flow.jobs.values()].some((job) => job.state === 'working')
+    // A just-completed match may still be waiting for its first client poll.
+    const pending = [...flow.jobs.values()].some((job) => job.state === 'working' || job.state === 'done')
     await flow.drain()
     return pending
   }
   handle.close = () => {
     if (closed) return
     closed = true
+    visitors.clear()
     clones.close()
     flow.close()
     db.close()

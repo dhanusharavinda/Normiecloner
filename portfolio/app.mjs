@@ -59,6 +59,7 @@ let user,
   site,
   key,
   busy = false,
+  publishing = false,
   filePending = false,
   selected = '0'
 let project = { theme: preset(0), fields: {} }
@@ -94,7 +95,11 @@ async function api(action, body) {
     // Proxies can return HTML error pages. Never put their text in the editor.
   }
   if (!res?.ok || !data) {
-    const transient = !res || (res.status >= 500 && (!body || !data?.error)) || (res.ok && !data)
+    const transient =
+      !res ||
+      (!body && res.status === 429) ||
+      (res.status >= 500 && (!body || !data?.error)) ||
+      (res.ok && !data)
     if (res?.status === 401 && user?.hosted) {
       if (saveTimer) persist()
       $('share').close()
@@ -105,7 +110,8 @@ async function api(action, body) {
       res?.status === 413
         ? 'This upload is too large for the server.'
         : 'Could not reach Studio. Check your connection and try again.'
-    throw Object.assign(Error(data?.error || fallback), { transient, status: res?.status })
+    const retryAfter = Math.max(0, Math.min(60000, Number(res?.headers.get('retry-after')) * 1000 || 0))
+    throw Object.assign(Error(data?.error || fallback), { transient, status: res?.status, retryAfter })
   }
   return data
 }
@@ -265,7 +271,7 @@ function releaseClone() {
   player = playback = null
   picking = false
 }
-function displayClone() {
+function displayClone(recovered) {
   const id = project.generation
   if (playback?.id === id) {
     player?.paint(project, picking)
@@ -277,10 +283,12 @@ function displayClone() {
   pickMode(picking)
   const current = (playback = { id })
   inspector.clear()
-  api('play', { id })
+  const load = recovered ? Promise.resolve(recovered) : api('play', { id })
+  load
     .then((descriptor) => {
       if (playback !== current) return
       current.url = descriptor.url
+      current.checked = Date.now()
       inspector.start(descriptor.slots)
       player = mountClone($('cloneView'), descriptor, {
         ...inspector.hooks,
@@ -300,9 +308,10 @@ async function reconnect(current, warning = '') {
   try {
     const descriptor = await api('play', { id: current.id })
     if (playback !== current) return
+    current.checked = Date.now()
     if (descriptor.url !== current.url) {
       releaseClone()
-      displayClone()
+      displayClone(descriptor)
     } else if (warning) note(warning, true)
   } catch (err) {
     if (playback === current) error(err)
@@ -311,7 +320,9 @@ async function reconnect(current, warning = '') {
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) reconnect(playback)
+  // The frame already pings its session. Rapid tab switches do not need
+  // to fetch the full set of editable layers again.
+  if (!document.hidden && playback && Date.now() - playback.checked >= 30000) reconnect(playback)
 })
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) reconnect(playback)
@@ -594,7 +605,7 @@ function price() {
     : text.length.toLocaleString() + ' characters · ' + lines + ' lines'
   $('count').classList.toggle('error', tooLong)
   const locked = !user || busy || filePending || !canEdit()
-  $('publish').disabled = locked
+  $('publish').disabled = locked || publishing
   $('publish').textContent = design ? 'Add résumé' : 'Publish'
   $('undo').disabled = locked || !undo.length
   $('redo').disabled = locked || !redo.length
@@ -769,7 +780,7 @@ async function jobStatus(id) {
           transient: true,
         })
       note('Reconnecting to your import…')
-      await new Promise((resolve) => setTimeout(resolve, 750 * (attempt + 1)))
+      await new Promise((resolve) => setTimeout(resolve, Math.max(err.retryAfter, 750 * 2 ** attempt)))
     }
   }
 }
@@ -781,6 +792,7 @@ async function trackJob(body, editFirst = false, resume) {
   }
   rememberPending(pending)
   let keep = false
+  let submitted = !!resume
   try {
     let job
     if (!resume) {
@@ -790,24 +802,55 @@ async function trackJob(body, editFirst = false, resume) {
         // Check the original ID instead of resending a potentially paid request.
         if (!err.transient) throw err
       }
+      submitted = true
     }
     await follow(job || (await jobStatus(pending.id)), pending)
   } catch (err) {
-    keep = !!err.transient || (err.status === 401 && !!resume)
+    keep = !!err.transient || (err.status === 401 && submitted)
     throw err
   } finally {
     if (!keep) rememberPending(null)
   }
 }
-async function follow(job, { editFirst, build }) {
-  while (job.state === 'working') {
-    if (job.stage === 'prepare') {
-      $('building').hidden = false
-      $('buildStatus').textContent = job.status
-      price()
+// Spread polls across clients. Keep the first update fast, then ease off
+// while queued or watching an unchanged status. Wake on a return to the tab.
+function waitForProgress(position, repeats) {
+  const limit = document.hidden
+    ? 8000
+    : position > 10
+      ? 6000
+      : position > 1
+        ? 3000
+        : Math.min(2500, 750 + repeats * 500)
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, Math.round(limit * (0.85 + Math.random() * 0.15)))
+    function finish() {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', wake)
+      resolve()
     }
-    note(job.status + '…')
-    await new Promise((resolve) => setTimeout(resolve, 750))
+    function wake() {
+      if (!document.hidden) finish()
+    }
+    document.addEventListener('visibilitychange', wake)
+  })
+}
+async function follow(job, { editFirst, build }) {
+  let previous,
+    repeats = 0
+  while (job.state === 'working') {
+    if (job.status !== previous) {
+      previous = job.status
+      repeats = 0
+      if (job.stage === 'prepare') {
+        $('building').hidden = false
+        $('buildStatus').textContent = job.status
+        price()
+      }
+    }
+    // Replace a reconnect notice even if the server is still on the same step.
+    if ($('notice').textContent !== job.status + '…') note(job.status + '…')
+    await waitForProgress(job.position, repeats++)
     job = await jobStatus(job.id)
   }
   if (job.state === 'ready') {
@@ -904,6 +947,7 @@ async function follow(job, { editFirst, build }) {
   frame.contentDocument?.documentElement.scrollTo(0, 0)
 }
 async function runImport(task) {
+  if (busy || filePending) return
   busy = true
   const fields = selectAll('#import input,#import select,#import textarea,#import button')
   for (const field of fields) field.disabled = true
@@ -1100,15 +1144,36 @@ $('publish').onclick = () => {
 }
 document.querySelector('.close').onclick = () => $('share').close()
 async function publish(action) {
-  $('confirm').disabled = $('remove').disabled = true
+  if (publishing) return
+  publishing = true
+  $('slug').disabled = $('confirm').disabled = $('remove').disabled = true
+  price()
   $('shareError').textContent = ''
   try {
-    const data = await api(action, {
+    const submitted = {
       version: site?.version ?? null,
       slug: $('slug').value,
-      project: action === 'publish' ? project : undefined,
-    })
-    site = data.removed ? null : { ...data, project: structuredClone(project) }
+      project: action === 'publish' ? cleanProject(project) : undefined,
+    }
+    let data
+    try {
+      data = await api(action, submitted)
+    } catch (err) {
+      // If the write committed but the reply was interrupted, confirm the
+      // exact owner, public address and content instead of sending it twice.
+      if (!err.transient) throw err
+      const current = await api('me')
+      if (current.owner !== user.owner) throw err
+      if (action === 'unpublish' && !current.site) data = { removed: true }
+      else if (
+        action === 'publish' &&
+        current.site?.slug === submitted.slug.trim().toLowerCase() &&
+        JSON.stringify(current.site.project) === JSON.stringify(submitted.project)
+      )
+        data = current.site
+      else throw err
+    }
+    site = data.removed ? null : { ...data, project: submitted.project }
     updateLink()
     persist()
     if (site) {
@@ -1119,9 +1184,12 @@ async function publish(action) {
       note('Site unpublished. This draft is still on your device.')
     }
   } catch (err) {
-    $('shareError').textContent = err.message
+    if ($('share').open) $('shareError').textContent = err.message
+    else error(err)
   } finally {
-    $('confirm').disabled = $('remove').disabled = false
+    publishing = false
+    $('slug').disabled = $('confirm').disabled = $('remove').disabled = false
+    price()
   }
 }
 $('publishForm').onsubmit = (event) => {
@@ -1245,7 +1313,8 @@ async function init() {
   }
   price()
   const pending = pendingJob()
-  if (pending || me.job) await runImport(() => trackJob(null, false, pending || { id: me.job }))
+  const resume = me.job && me.job !== pending?.id ? { id: me.job } : pending
+  if (resume) await runImport(() => trackJob(null, false, resume))
   else if (file && !$('prepare').disabled) await prepare(editFirst)
   else if (file)
     note(

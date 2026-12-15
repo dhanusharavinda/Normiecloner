@@ -9,7 +9,7 @@ import { createStudio } from './studio.mjs'
 import { preset } from './portfolio/model.mjs'
 
 test(
-  'hosted account recovers a lost match response and resumes editing after sign-in',
+  'hosted account recovers dropped match and publish replies and resumes editing after sign-in',
   { timeout: 60000 },
   async (t) => {
     // Loopback is a browser secure context. Emulate the HTTPS proxy's
@@ -68,16 +68,38 @@ test(
       lost++
       await route.fulfill({ status: 502, contentType: 'text/html', body: '<p>Gateway failure</p>' })
     })
+    // The match has already completed when authentication expires while
+    // fetching its status. Signing back in must recover the same job ID.
+    await page.route(
+      '**/studio/api/job?*',
+      async (route) => {
+        await route.fulfill({ status: 401, json: { error: 'Sign in to continue.' } })
+      },
+      { times: 1 },
+    )
     await page.click('#create')
+    await page.locator('#auth').waitFor()
+    await signIn('login')
     await page.waitForSelector('#complete')
     assert.equal(lost, 1)
     assert.equal(requests, 1)
     assert.match(await page.innerText('#cost'), /9 of 10/)
     await page.click('#editPortfolio')
     await page.fill('[name=headline]', 'Edited heading')
+    let published = 0
+    await page.route('**/studio/api/publish', async (route) => {
+      published++
+      const response = await route.fetch()
+      if (response.status() !== 200) return route.fulfill({ response })
+      await route.fulfill({ status: 502, contentType: 'text/html', body: '<p>Lost reply</p>' })
+    })
     await page.click('#publish')
-    await page.click('#confirm')
+    await page.evaluate(() => {
+      document.querySelector('#confirm').click()
+      document.querySelector('#publishForm').requestSubmit()
+    })
     await page.waitForSelector('#published:visible')
+    assert.equal(published, 1)
     assert.equal(await page.getAttribute('#published', 'href'), origin + '/p/mika-lee')
     await page.keyboard.press('Escape')
     await page.click('#logout')
@@ -99,6 +121,63 @@ test(
     assert.deepEqual(errors, [])
   },
 )
+
+test('queued imports ease polling, wake on tab return and retry status without replaying the capture', async (t) => {
+  let studio, browser
+  const server = createServer((req, res) => studio(req, res))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = 'http://127.0.0.1:' + server.address().port
+  studio = createStudio({
+    origin,
+    directory: ':memory:',
+    mapper: async () => assert.fail('unexpected match'),
+  })
+  t.after(async () => {
+    await browser?.close()
+    studio.close()
+    server.close()
+  })
+  browser = await launchBrowser()
+  const page = await browser.newPage()
+  page.setDefaultTimeout(15000)
+  let posts = 0,
+    polls = 0
+  await page.route('**/studio/api/prepare', async (route) => {
+    posts++
+    await route.continue()
+  })
+  await page.route('**/studio/api/job?*', async (route) => {
+    const id = new URL(route.request().url()).searchParams.get('id')
+    polls++
+    if (polls === 1)
+      return route.fulfill({
+        json: { id, stage: 'prepare', state: 'working', status: 'Queued for capture · 96', position: 96 },
+      })
+    if (polls === 2)
+      return route.fulfill({ status: 429, headers: { 'retry-after': '1' }, json: { error: 'Busy' } })
+    return route.continue()
+  })
+  await page.goto(origin + '/studio')
+  await page.evaluate(() => {
+    const schedule = window.setTimeout
+    window.delays = []
+    window.setTimeout = (handler, time, ...args) => {
+      if (document.querySelector('#buildStatus').textContent.includes('Queued') && time >= 600)
+        window.delays.push(time)
+      return schedule(handler, time, ...args)
+    }
+  })
+  await page.selectOption('#template', '0')
+  await page.click('#prepare')
+  await page.waitForFunction(() => window.delays.length)
+  assert.ok(await page.evaluate(() => window.delays[0] >= 5100 && window.delays[0] <= 6000))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.waitForFunction(() => window.delays.includes(1000), null, { timeout: 3000 })
+  await page.locator('#upload').waitFor()
+  assert.equal(posts, 1)
+  assert.equal(polls, 3)
+})
 
 test(
   'verified clone, résumé and AI questions flow through the editor into a revocable site',

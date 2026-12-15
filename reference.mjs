@@ -53,7 +53,10 @@ async function resolvePublic(host) {
 
 // Node owns all network I/O. Connect directly to the vetted IP and keep the original
 // hostname for certificate verification, SNI and HTTP routing. Recheck each redirect.
-export function captureNetwork(signal, { maxBytes = 16_000_000, maxFile = 4_000_000, maxRequests = 100 } = {}) {
+export function captureNetwork(
+  signal,
+  { maxBytes = 16_000_000, maxFile = 4_000_000, maxRequests = 100 } = {},
+) {
   const addresses = new Map()
   const options = { keepAlive: true, maxTotalSockets: 8, timeout: 5000 }
   const agents = { 'http:': new http.Agent(options), 'https:': new https.Agent(options) }
@@ -233,9 +236,34 @@ export async function sampleDesign() {
     return [css.transform, css.translate, css.rotate, css.opacity, css.clipPath].join('|')
   }
   const initial = targets.map(pose)
-  window.scrollBy({ top: innerHeight * 0.6, behavior: 'instant' })
-  await new Promise((resolve) => setTimeout(resolve, 220))
-  const moved = targets.some((element, index) => element.isConnected && pose(element) !== initial[index])
+  // Under load a timer can run before Chromium delivers the scroll event.
+  // Measure after the page's animation callbacks and again for delayed reveals.
+  const moved = await new Promise((resolve) => {
+    let frame, settle
+    const changed = () => targets.some((el, i) => el.isConnected && pose(el) !== initial[i])
+    function finish() {
+      clearTimeout(deadline)
+      clearTimeout(settle)
+      cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', scrolled)
+      resolve(changed())
+    }
+    function scrolled() {
+      clearTimeout(settle)
+      settle = setTimeout(finish, 450)
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          if (changed()) finish()
+        })
+      })
+    }
+    // Keep a deadline for frozen frames and pages that suppress scroll events.
+    const deadline = setTimeout(finish, 1250)
+    window.addEventListener('scroll', scrolled, { once: true })
+    const start = scrollY
+    window.scrollBy({ top: innerHeight * 0.6, behavior: 'instant' })
+    if (scrollY === start) settle = setTimeout(finish, 220)
+  })
   const canvases = elements('canvas')
   const hasWebGL = canvases.some(
     (canvas) => canvas.__normieWebGL || /three\.js|webgl/i.test(canvas.dataset.engine),

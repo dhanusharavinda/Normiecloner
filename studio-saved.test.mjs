@@ -123,6 +123,24 @@ test(
     await page.locator('#replacement').fill(custom)
     await text('h2', custom)
     await page.locator('#saved').filter({ hasText: 'Saved on this device' }).waitFor()
+    // Restoring an expired player returns the descriptor needed to remount
+    // it. Rapid focus changes must not fetch the same descriptor again.
+    const beforeRefresh = plays.length
+    await page.route('**/studio/api/play', async (route) => {
+      const response = await route.fetch()
+      const descriptor = await response.json()
+      descriptor.url += '&renewed=1'
+      await route.fulfill({ response, json: descriptor })
+    })
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+    await page.locator('iframe[title="Personalized website"][src*="renewed=1"]').waitFor()
+    await text('h2', custom)
+    await page.evaluate(() => {
+      for (let i = 0; i < 5; i++) document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await me()
+    assert.equal(plays.length, beforeRefresh + 1)
+    await page.unroute('**/studio/api/play')
     await page.reload()
     assert.equal(await staged('First design', 10), initial)
     await text('h2', custom)

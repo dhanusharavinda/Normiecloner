@@ -21,6 +21,9 @@ async function storage(config) {
         const studio = createStudio({ ...config, directory: probe })
         try {
           if (!studio.ready()) throw Error('Studio failed its database check.')
+          stage = 'editor assets'
+          await studio.warm()
+          stage = 'storage'
         } finally {
           studio.close()
         }
@@ -100,9 +103,11 @@ try {
   const reason =
     stage === 'configuration'
       ? error.message
-      : stage === 'capture runtime'
-        ? 'Check npm run setup, Linux browser dependencies and Chromium sandbox support.'
-        : 'Check NORMIE_DATA_DIR permissions, free space and SQLite integrity.'
+      : stage === 'editor assets'
+        ? 'Check the release files and installed frontend dependencies.'
+        : stage === 'capture runtime'
+          ? 'Check npm run setup, Linux browser dependencies and Chromium sandbox support.'
+          : 'Check NORMIE_DATA_DIR permissions, free space and SQLite integrity.'
   console.error('Studio check failed during ' + stage + '. ' + reason)
   process.exitCode = 1
 }

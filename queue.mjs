@@ -1,28 +1,40 @@
-// A single process owns these queues. Keep the CPU-heavy jobs separate from text-only requests.
-export function createQueue(limit, capacity = 64) {
+export class QueueFullError extends Error {
+  constructor() {
+    super('Queue full. Try again shortly.')
+  }
+}
+
+// Each lane still does one task at a time. Leave room for a 100-owner
+// burst while keeping an upper bound on the waiting closures and inputs.
+export function createQueue(limit, capacity = 128) {
   const waiting = []
   let active = 0
 
-  function pump() {
-    while (active < limit && waiting.length) {
-      const job = waiting.shift()
-      active++
-      Promise.resolve()
-        .then(job.work)
-        .then(job.resolve, job.reject)
-        .finally(() => {
-          active--
-          pump()
-        })
+  async function start(job) {
+    active++
+    try {
+      job.resolve(await Promise.resolve().then(job.work))
+    } catch (error) {
+      job.reject(error)
+    } finally {
+      active--
+      if (waiting.length) {
+        start(waiting.shift())
+        waiting.forEach((entry, index) => entry.position?.(index + 1))
+      }
     }
-    waiting.forEach((job, index) => job.position?.(index + 1))
   }
 
   return function enqueue(work, position) {
-    if (waiting.length >= capacity) return Promise.reject(new Error('Queue full. Try again shortly.'))
+    if (active >= limit && waiting.length >= capacity) return Promise.reject(new QueueFullError())
     return new Promise((resolve, reject) => {
-      waiting.push({ work, position, resolve, reject })
-      pump()
+      const job = { work, position, resolve, reject }
+      if (active < limit) start(job)
+      else {
+        // Appending never changes the positions of earlier jobs.
+        waiting.push(job)
+        position?.(waiting.length)
+      }
     })
   }
 }

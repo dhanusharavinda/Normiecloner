@@ -33,7 +33,7 @@ sudo -u normie -H npm run setup
 sudo -u normie -H node --test --test-concurrency=2 *.test.mjs
 ```
 
-The setup command installs Chromium and a pinned Next.js verification runtime. Run this release check with the service environment. It checks AI configuration without a billable request, SQLite integrity and writable storage. With the wildcard configured it also launches sandboxed Chromium and renders a production build. Resolve any errors before switching live traffic.
+The setup command installs Chromium and a pinned Next.js verification runtime. Run this release check with the service environment. It checks AI configuration without a billable request, SQLite integrity, writable storage and editor asset compilation. With the wildcard configured it also launches sandboxed Chromium and renders a production build. Resolve any errors before switching live traffic.
 
 ```sh
 sudo systemd-run --wait --pipe --collect --uid=normie --gid=normie \
@@ -42,6 +42,16 @@ sudo systemd-run --wait --pipe --collect --uid=normie --gid=normie \
   --setenv=HOME=/var/lib/normie --setenv=NODE_ENV=production \
   /usr/bin/node studio-check.mjs
 ```
+
+## Checking capacity
+
+On a staging host with the same resources as production, run `npm run test:load -- 50` followed by `npm run test:load -- 100`. Each simulated owner has a separate IP address. Users sharing a public IP are still subject to the combined limit of 10 signups or login attempts per minute. Timings are in milliseconds. The p95 column shows the time that 95% of requests or workflows finished within.
+
+The test uses HTTP on loopback with real password hashing, SQLite writes and ZIP playback. It preloads Studio assets just like the hosted listener. Capture and AI are simulated. The reported memory peak covers the server process only. Run `npm run test:load -- 100 --large-images` to increase the synthetic image data per owner from 64 KiB to 1.25 MiB. Measure a representative mix of real captures separately, including Chromium and verifier memory, disk space, queue wait and model latency.
+
+One capture runs at a time by default. Up to 128 more distinct requests can wait. Requests for the same public design can share a capture. Start with one worker, then increase by one only if memory and CPU have headroom. In a burst of 100 distinct captures on one worker, the last user can wait for 99 builds. Templates skip this queue.
+
+The process supports up to 256 simultaneous portfolio playback sessions. An editor and its published page use separate sessions. In-memory caches for playback HTML and visitor pages have budgets of 48 MiB and 24 MiB respectively. ZIP indexes, open files, temporary buffers, accounts and active jobs use additional memory. Monitor the whole service before raising limits.
 
 ## Start and verify
 

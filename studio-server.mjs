@@ -6,6 +6,8 @@ import { createStudio } from './studio.mjs'
 // Only this listener belongs behind the TLS proxy. The ZIP builder stays private.
 const config = hostedConfig()
 const studio = createStudio(config)
+// Complete minification once before opening the production listener.
+await studio.warm()
 const server = createServer({ requestTimeout: 120000, headersTimeout: 10000 }, studio)
 
 server.on('error', (err) => {
@@ -20,7 +22,7 @@ server.listen(config.port, '127.0.0.1', () => {
 })
 
 // Stop admitting jobs but keep status polling available while existing imports
-// finish. Allow two normal poll intervals to collect a final charged response.
+// finish. Allow one full background poll interval to retrieve a charged result.
 // The service supervisor can still terminate a stuck browser or long queue.
 let stopping = false
 async function shutdown() {
@@ -32,7 +34,7 @@ async function shutdown() {
   }, 360000)
   deadline.unref()
   try {
-    if (await studio.drain()) await delay(2000)
+    if (await studio.drain()) await delay(10000)
     await new Promise((resolve) => server.close(resolve))
     studio.close()
     clearTimeout(deadline)

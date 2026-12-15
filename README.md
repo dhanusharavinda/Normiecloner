@@ -96,6 +96,7 @@ Use trusted public sites you have permission to copy. Captures can include execu
 ## Development
 
 - Run `npm test` after setup for the capture, asset and verification tests.
+- Run `npm run test:load -- 50` or `npm run test:load -- 100` to exercise concurrent Studio accounts. Each run starts a private loopback server and a disposable SQLite database under `work/`. It tests signup, matching, credit balances, editor and visitor playback, publishing, reopening and revocation. Website capture and AI use synthetic fixtures. No API key, existing account or running server is required. See the [capacity notes](deploy/README.md#checking-capacity) for interpretation.
 - With Normie running, use `node quality-ui-test.mjs` to test desktop and phone layouts. When reports exist the test also opens recent comparisons.
 - Keep the server on loopback. It is a local tool for a single user.
 - New ZIPs go in `downloads/`. Reports, temporary builds and the verifier are in `work/`. Git ignores both directories and the optional local configuration.

@@ -20,6 +20,7 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test *.test.mjs",
+    "test:load": "node load-studio.mjs",
     "studio": "node studio-server.mjs",
     "studio:check": "node studio-check.mjs",
     "setup": "node setup.mjs"
