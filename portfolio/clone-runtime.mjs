@@ -1,0 +1,362 @@
+// Serialized into the isolated, offline page before its original scripts.
+// No Studio session, raw résumé, API key or editor document enters this realm.
+export function installClone(parentOrigin, visuals, assets) {
+  const updateVisuals = visuals?.(assets)
+  const notify = (kind, id, field) => parent.postMessage({ normie: kind, id, field }, parentOrigin)
+  const normalized = (value) =>
+    String(value || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+  let contents,
+    editing = false,
+    pending,
+    announced = false,
+    hydrated = false
+  const nodes = new Map()
+  const observer = new MutationObserver(schedule)
+  const observe = () =>
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+  const originals = new WeakMap()
+  const images = new WeakMap()
+  const customized = new WeakSet()
+  function restore(node) {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (originals.has(text)) text.data = originals.get(text)
+    }
+    customized.delete(node)
+  }
+
+  // Retain nested animation spans, icon nodes, listeners, and media. Split
+  // the new line across existing glyph runs instead of replacing their parent.
+  function write(node, value) {
+    if (!node || typeof value !== 'string' || node.matches('canvas,img,video,svg')) return
+    if (node.querySelector('h1,h2,h3,h4,h5,h6,article,form,canvas,video')) return
+    const text = []
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    for (let t = walker.nextNode(); t && text.length < 500; t = walker.nextNode()) {
+      if (t.parentElement.closest('script,style,svg,noscript,template')) continue
+      if (!originals.has(t)) {
+        if (!t.data.trim()) continue
+        originals.set(t, t.data)
+      }
+      text.push(t)
+    }
+    if (!text.length) return
+    const first = originals.get(text[0])
+    const repeat =
+      text.length > 1 &&
+      normalized(first).length > 1 &&
+      text.every((t) => normalized(originals.get(t)) === normalized(first))
+    const glyphs = Array.from(value)
+    let offset = 0
+    text.forEach((t, index) => {
+      const original = originals.get(t)
+      const end = index === text.length - 1 ? glyphs.length : offset + Array.from(original).length
+      const next = repeat ? value : glyphs.slice(offset, end).join('')
+      offset = end
+      if (t.data !== next) t.data = next
+    })
+  }
+  function mark(node, field, value) {
+    if (!node) return
+    node.dataset.normieField = field
+    write(node, value)
+  }
+
+  // This scene has no text hero. Its native news ticker is the page's
+  // editable list, with separate nodes for each label and caption.
+  function updateTicker(f) {
+    const links = [...document.querySelectorAll('a.News__newsLink')]
+    if (!links.length || !document.querySelector('#gl-canvas')) return
+    // Keep the sound controls functional while replacing the original
+    // agency pitch with the applicant's introduction on the loading screen.
+    const intro = document.querySelector('#sound-intro')
+    if (intro) {
+      const buttons = intro.querySelectorAll('button')
+      write(buttons[0], 'Enable sound')
+      write(buttons[1], 'Continue muted')
+      write(intro.querySelector('.SoundIntro__text'), 'Play with sound?')
+    }
+    mark(document.getElementById('loading-text'), 'headline', f.headline)
+    const dates = document.querySelectorAll('.News__newsDate')
+    const rows = [
+      ['Role', 'headline'],
+      ['About', 'bio'],
+      ['Skills', 'skills'],
+      ['Project', 'title1'],
+      ['Project', 'title2'],
+      ['Experience', 'experience'],
+      ['Education', 'education'],
+      ['Contact', 'email'],
+    ].filter(([, key]) => f[key])
+    for (const node of document.querySelectorAll('.News__newsTitle')) mark(node, 'name', f.name)
+    links.forEach((node, i) => {
+      const row = rows[i]
+      const date = dates[i]
+      const box = date?.parentElement === node.parentElement ? node.parentElement : node
+      if (box && box !== document.body && box.querySelectorAll('a.News__newsLink').length < 2)
+        box.style.setProperty('display', row ? '' : 'none', 'important')
+      if (!row) {
+        write(node, '')
+        write(date, '')
+        return
+      }
+      const [caption, key] = row
+      mark(date, key, caption)
+      mark(node, key, f[key])
+    })
+    for (const el of document.querySelectorAll(
+      '.Header__nav_item a,.SideMenu__menu_item a,.Header__contact,.Footer__pageLink',
+    )) {
+      const label = normalized(el.innerText)
+      if (/^news\b/.test(label)) mark(el, 'headline', 'Profile')
+      if (/^stellla/.test(label)) mark(el, 'skills', 'Skills')
+      if (/^contact\s*\/\s*recruit/.test(label)) mark(el, 'email', 'Contact')
+    }
+    const work = [
+      ['title1', 'body1', 'Project'],
+      ['title2', 'body2', 'Project'],
+      ['skills', 'role', 'Skills'],
+      ['experience', 'education', 'Experience'],
+      ['headline', 'bio', 'Profile'],
+    ].filter(([key]) => f[key])
+    document.querySelectorAll('.Works__list .Works__item').forEach((el, i) => {
+      const [title, body, label] = work[i % work.length] || ['name', 'headline', 'Portfolio']
+      mark(el.querySelector('.Works__item_date'), title, label)
+      mark(el.querySelector('.Works__item_title_link'), title, f[title] || '')
+      mark(el.querySelector('.Works__item_title_ja'), body, f[body] || '')
+      for (const node of el.querySelectorAll('.Works__item_categoryList,.Works__item_impression'))
+        node.hidden = true
+    })
+    document.querySelectorAll('.MissionVision__inner').forEach((el, i) => {
+      const main = i === 0 ? 'headline' : 'name'
+      const desc = i === 0 ? 'bio' : 'skills'
+      const lines = [...el.querySelectorAll('.MissionVision__marker')]
+      const words = (f[main] || '').split(' ')
+      const stride = Math.ceil(words.length / Math.max(1, lines.length))
+      lines.forEach((node, j) => mark(node, main, words.slice(j * stride, (j + 1) * stride).join(' ')))
+      mark(el.querySelector('.MissionVision__text_en'), desc, f[desc] || '')
+    })
+    document.querySelectorAll('.Service__list .Service__item').forEach((el, i) => {
+      const [title, body, label] = work[i % work.length] || ['name', 'headline', 'Portfolio']
+      mark(el.querySelector('.Service__item_title'), title, label)
+      mark(el.querySelector('.Service__item_description'), title, f[title] || '')
+      mark(el.querySelector('.Service__item_description_en'), body, f[body] || '')
+    })
+    mark(document.querySelector('.Footer__copyright'), 'name', '© ' + (f.name || ''))
+    for (const node of document.querySelectorAll(
+      '.SideMenu__social_link,.Footer__link,.Footer__privacyLicense',
+    ))
+      node.hidden = true
+  }
+
+  function locate(slots) {
+    let labels
+    for (const slot of slots) {
+      const { id, tag, selector, text } = slot
+      if (nodes.get(id)?.isConnected || !selector) continue
+      let el = document.querySelector(selector)
+      const key = normalized(text)
+      if (
+        key &&
+        slot.kind !== 'image' &&
+        tag !== 'svg' &&
+        (!el || !normalized(el.textContent).replace(/\s/g, '').startsWith(key.replace(/\s/g, '')))
+      ) {
+        if (!labels) {
+          labels = new Map()
+          const tags = new Set(slots.map((s) => s.tag))
+          for (const node of [...document.body.querySelectorAll('*')].slice(0, 5000)) {
+            if (!tags.has(node.localName)) continue
+            const label = normalized(node.textContent).slice(0, 160)
+            if (label) labels.set(node.localName + ':' + label, node)
+          }
+        }
+        el = labels.get(tag + ':' + key)
+      }
+      if (!el || el.localName !== tag) continue
+      nodes.set(id, el)
+      el.dataset.normieId = id
+    }
+  }
+  function showImage(el, field, f, override) {
+    if (el.localName !== 'img') return
+    const key = override || field
+    const value = f[key]
+    const replace = value?.startsWith('data:image/jpeg;base64,')
+    el.toggleAttribute('data-normie-hidden', !!override && !replace)
+    if (!replace) {
+      if (images.has(el)) {
+        for (const [node, attr, original] of images.get(el)) {
+          if (original === null) node.removeAttribute(attr)
+          else node.setAttribute(attr, original)
+        }
+        images.delete(el)
+      }
+      return
+    }
+    // Save responsive sources as well as src so reset and undo restore
+    // the same choices the browser had on the captured page.
+    const sources = [...(el.closest('picture')?.querySelectorAll('source') || []), el]
+    if (!images.has(el)) {
+      const attrs = [...sources.map((n) => [n, 'srcset']), [el, 'src'], [el, 'alt']]
+      images.set(
+        el,
+        attrs.map(([node, attr]) => [node, attr, node.getAttribute(attr)]),
+      )
+    }
+    for (const node of sources) node.removeAttribute('srcset')
+    if (el.src !== value) el.src = value
+    const alt = key === 'portrait' ? f.name : f['alt' + key.slice(-1)]
+    if (el.alt !== (alt || '')) el.alt = alt || ''
+  }
+  function refresh() {
+    clearTimeout(pending)
+    pending = undefined
+    if (!contents || !document.body || !hydrated) return
+    observer.disconnect()
+    try {
+      applyFields()
+    } finally {
+      observe()
+    }
+  }
+  function applyFields() {
+    const { fields: f, slots, edits } = contents
+    locate(slots)
+    try {
+      updateVisuals?.(f)
+    } catch {}
+    updateTicker(f)
+    for (const slot of slots) {
+      const el = nodes.get(slot.id)
+      if (!el || !el.isConnected) continue
+      const custom = Object.hasOwn(edits, slot.id)
+      const fixed = el.closest('[data-normie-field]')
+      const key = fixed?.dataset.normieField || slot.field
+      if (fixed && slot.managed !== key) {
+        slot.managed = key
+        notify('managed', slot.id, key)
+      }
+      if (fixed || el.querySelector('[data-normie-field]')) continue
+      if (custom) {
+        customized.add(el)
+        write(el, edits[slot.id])
+        continue
+      }
+      if (customized.has(el)) restore(el)
+      if (slot.omit) {
+        write(el, '')
+        continue
+      }
+      const value = f[key]
+      if (slot.kind === 'image') {
+        showImage(el, key, f, contents.imageEdits?.[slot.id])
+        continue
+      }
+      if (slot.kind === 'canvas' || slot.tag === 'svg') continue
+      if (slot.kind === 'link' && ['profile', 'link1', 'link2', 'email'].includes(key)) {
+        if (el.localName === 'a' && el.getAttribute('href') !== '#') el.setAttribute('href', '#')
+        if (/[@:]|www\./.test(slot.text)) write(el, value || '')
+        continue
+      }
+      if (key && !['link1', 'link2', 'email', 'profile'].includes(key)) write(el, value || '')
+      else if (key === 'email' && slot.text.includes('@')) write(el, value || '')
+      else if (/^©/.test(slot.text)) write(el, '© ' + f.name)
+      else if (/\S+@\S+\.\S+/.test(slot.text)) mark(el, 'email', f.email || '')
+    }
+    if (!announced && (nodes.size || document.querySelector('[data-normie-field]'))) {
+      announced = true
+      notify('ready')
+    }
+  }
+  function schedule() {
+    if (pending || !contents) return
+    // Animated text can change on every frame. Batch page-driven updates
+    // separately from the editor, whose messages always paint immediately.
+    pending = setTimeout(refresh, 150)
+  }
+  window.addEventListener(
+    'message',
+    (e) => {
+      if (e.source !== parent || e.origin !== parentOrigin || e.data?.normie !== 'paint') return
+      e.stopImmediatePropagation()
+      contents = e.data
+      editing = contents.editing
+      document.documentElement.toggleAttribute('data-normie-editing', editing)
+      refresh()
+      if (contents.focus) {
+        const el = nodes.get(contents.focus)
+        el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }
+    },
+    true,
+  )
+  window.addEventListener(
+    'submit',
+    (e) => {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    },
+    true,
+  )
+  window.addEventListener(
+    'click',
+    (e) => {
+      const target = e.target.closest?.('[data-normie-field]') || e.target.closest?.('[data-normie-id]')
+      const anchor = e.target.closest?.('a')
+      if (target && editing && target.localName !== 'canvas') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        notify('select', target.dataset.normieId, target.dataset.normieField)
+      } else if (anchor) {
+        const href = anchor.getAttribute('href') || ''
+        if (/^#[\w-]+$/.test(href) && document.getElementById(href.slice(1))) return
+        if (/^\/#/.test(href) && document.getElementById(href.slice(2))) {
+          e.preventDefault()
+          document.getElementById(href.slice(2)).scrollIntoView({ behavior: 'smooth' })
+          return
+        }
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        notify('profile', anchor.dataset.normieId, anchor.dataset.normieField)
+      }
+    },
+    true,
+  )
+  window.addEventListener(
+    'auxclick',
+    (e) => {
+      if (e.target.closest?.('a')) e.preventDefault()
+    },
+    true,
+  )
+  window.addEventListener(
+    'DOMContentLoaded',
+    () => {
+      const style = document.createElement('style')
+      style.textContent =
+        '[data-normie-hidden]{visibility:hidden!important}form,input,textarea,select,[contenteditable=true]{display:none!important}html[data-normie-editing] :is([data-normie-id],[data-normie-field]):not(canvas):hover{outline:2px solid #ff583c!important;outline-offset:3px;cursor:text!important}'
+      document.head.append(style)
+      observe()
+      // Keep lazy assets available while the editor or portfolio is open.
+      setInterval(() => fetch('/__normie-ping', { credentials: 'omit' }).catch(() => {}), 60000)
+      notify('load')
+      // Delay DOM edits until server-rendered trees have attached their
+      // listeners. The scene adapter itself was installed before any bundles.
+      const start = () => {
+        hydrated = true
+        schedule()
+      }
+      if (document.querySelector('script[src*="/_next/"],#__NEXT_DATA__,#___gatsby,#__nuxt')) {
+        window.addEventListener('load', () => setTimeout(start, 650), { once: true })
+        setTimeout(start, 3200)
+      } else start()
+    },
+    { once: true },
+  )
+  window.addEventListener('load', schedule)
+  notify('load')
+}

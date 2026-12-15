@@ -26,9 +26,12 @@ Open [Portfolio studio](http://127.0.0.1:4177/studio). The local interactive bui
 1. Enter a public website URL, reuse a saved interactive build locally or choose one of ten templates. A URL runs the single-page interactive capture and production verification used by the ZIP builder. The Studio checks the offline page for loading errors and blank output, measures rendered elements and shows a still preview. An unusable capture blocks matching. Templates supply their editable slots directly.
 2. Upload a text-based PDF, DOCX or TXT résumé (up to 5 MB). Review the extracted text and trim it if needed to 9,000 characters and 160 lines. Add an optional photo. Scanned documents need a text version.
 3. AI matches résumé evidence to representative page elements. It can ask up to three questions at a time about missing details. Answer in your own words or skip optional items. A name and headline are required. No manual matching fallback runs if AI fails.
-4. Compare the original with your portfolio, click the preview to edit and use **Review and publish** to create a link. The editor supports two projects, professional links, experience, education, skills, a portrait and section ordering.
+4. Choose **Edit portfolio**, then click a highlighted element or select it from the list. Edit the linked field everywhere or change the text of one supported element. Use **Interact** to try the site's controls and **Click to edit** to resume editing. Check both desktop and phone previews.
+5. Review the original text, links and artwork that remain. Use **Review and publish** to create a link. Later edits stay in the local draft until you publish changes to the same address.
 
-The renderer rebuilds supported portfolio elements using measured geometry, typography and visual styling. An AI-matched WebGL portrait uses an original animated particle effect with the applicant's photo or initials. The public page excludes copied scripts, forms, original media and arbitrary HTML. It cannot reproduce every interaction or edit objects inside a third-party WebGL scene.
+New interactive portfolios use the verified capture itself. The editor and visitor page both load its saved HTML, styles, assets and scripts in a sandboxed frame on a separate origin. The editor applies changes to elements in that running page, preserving animation and interaction state. The profile button opens the full set of portfolio details, including fields without a suitable place in the original. Forms and external navigation are restricted. Templates keep their own layout and design controls. For a draft made with the earlier static renderer, reopen the saved build and match the résumé again.
+
+The page analyzer records up to 100 elements and sends a representative subset to the model. Text painted into video, images and arbitrary WebGL scenes is generally outside the editor's reach. The Alche and Andrey captures have specific support for scene lettering and selected visual elements. Older Bombay Dreamer captures missing Framer code can show saved artwork with a CSS carousel. Missing scripts, remote APIs and changes in third-party markup can affect fidelity. Verify the result and your rights to any retained media before publishing.
 
 ### AI and privacy
 
@@ -36,7 +39,9 @@ On Windows, double-click **Connect OpenAI.cmd** and paste a project API key into
 
 On the VPS, configure `OPENAI_API_KEY` in the server's own secret environment. A server key takes precedence over the desktop key. Hosted mode never reads desktop credentials. The default model is `gpt-6-luna`. Optional `OPENAI_MODEL` selects another compatible structured-output model. Only set `NORMIE_OLLAMA_MODEL` if you want to run an installed model locally when no OpenAI key is configured. Normie never installs a model or changes providers after a failed request.
 
-The browser reads the file. The server processes extracted text, design labels and answers in memory. OpenAI mode sends these to OpenAI with `store: false`, subject to [API data controls](https://developers.openai.com/api/docs/guides/your-data). The portrait stays in the editor until publishing. Inactive interviews expire after about 20 minutes. The browser saves the draft locally. The server stores account and credit records and saves published fields and images in SQLite. Clearing local browser cookies loses ownership of local links.
+The browser reads the résumé file. The server processes extracted text, design labels and answers in memory. OpenAI mode sends these to OpenAI with `store: false`, subject to [API data controls](https://developers.openai.com/api/docs/guides/your-data). Inactive interviews expire after about 20 minutes. The browser saves the draft locally. Captured scripts run inside the separate frame with access to displayed fields and images during editing and after publication. Only include information intended for public display.
+
+The server saves account and credit records, clone selectors and field mappings, and published fields, edits and images in SQLite. It retains verified ZIPs under `playback/` in the data directory. Unpublished mappings expire 90 days after creation. Unreferenced archives become eligible for hourly cleanup after 24 hours. Published builds remain available until unpublished or replaced. Clearing local browser cookies loses ownership of local links.
 
 Each owner has 10 credits per UTC calendar month. A completed AI-generated draft costs one credit, including follow-up answers. Checking a clone, failed matches, edits and publishing cost no credits. The local ZIP builder remains a separate single-user tool.
 
@@ -47,12 +52,12 @@ Use one non-root Node process with a persistent data directory, Chromium sandbox
 | Variable | Purpose |
 | --- | --- |
 | `NORMIE_STUDIO_ORIGIN` | Required HTTPS editor origin, for example `https://builder.example.org` |
-| `NORMIE_SITES_DOMAIN` | Optional separate domain, for example `example-sites.org`. Configure wildcard DNS and TLS. Otherwise links use the editor origin under `/p/name`. |
+| `NORMIE_SITES_DOMAIN` | Required for hosted interactive clones. Use a separate domain such as `example-sites.org` with wildcard DNS and TLS for portfolio and `play-*` hosts. Templates can use the editor origin under `/p/name` without it. |
 | `NORMIE_DATA_DIR` | Writable persistent directory. Defaults to `work/hosted-studio`. Use SQLite backups. |
 | `NORMIE_STUDIO_PORT` | Loopback port, default 4179 |
 | `NORMIE_CAPTURE_WORKERS` | Concurrent browser limit from 1 to 4, default 1. Start small and measure memory on your server. |
 
-Proxy the editor and wildcard hostnames to the studio listener only. Preserve the requested Host, overwrite X-Real-IP with the actual client IP and allow requests up to 1.5 MB. Keep the local ZIP server on port 4177 private. Isolate the browser process from internal services at the network layer. Hosted accounts use usernames and passwords with no recovery flow. Each account owns one site. Changing its address or unpublishing releases the previous address. The in-memory queue expires on restart. Only public design measurements are shared between users for up to ten minutes.
+Proxy the editor and wildcard hostnames to the studio listener only. Preserve the requested Host, overwrite X-Real-IP with the actual client IP and allow requests up to 1.5 MB. Keep the local ZIP server on port 4177 private. Isolate the browser process from internal services at the network layer. Hosted accounts use usernames and passwords with no recovery flow. Each account owns one site. Changing its address or unpublishing releases the previous address. The in-memory queue expires on restart. Public URL captures can be reused for ten minutes. Identical archives share disk space. Back up the playback directory alongside SQLite.
 
 ## Run a downloaded project
 

@@ -46,7 +46,7 @@ function designs(read) {
   }
 }
 
-export function createFlow({ read, hosted, mapper, left, spend, credited, month }) {
+export function createFlow({ read, hosted, mapper, left, spend, credited, month, saveClone }) {
   const sources = new Map(),
     jobs = new Map(),
     readDesign = designs(read)
@@ -78,17 +78,19 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month 
       .catch((error) => {
         job.state = 'failed'
         job.message =
-          stage === 'prepare'
-            ? 'The clone could not be verified. Check the URL or choose a different saved build. No credit used.'
-            : error.status === 503
-              ? !hosted && provider().id === 'ollama'
-                ? 'Start Ollama with the configured model and retry. Your résumé is still here.'
-                : 'AI matching is unavailable. Check the server model configuration.'
-              : error.status === 429
-                ? 'AI matching is busy. Please retry.'
-                : error.status === 400
-                  ? 'Check the length and format of your résumé and answers.'
-                  : 'AI could not finish matching. Retry with your résumé or a shorter excerpt. No credit used.'
+          error.status === 501
+            ? 'Interactive portfolios need a separate wildcard playback domain. Ask the host to configure NORMIE_SITES_DOMAIN.'
+            : stage === 'prepare'
+              ? 'The clone could not be verified. Check the URL or choose a different saved build. No credit used.'
+              : error.status === 503
+                ? !hosted && provider().id === 'ollama'
+                  ? 'Start Ollama with the configured model and retry. Your résumé is still here.'
+                  : 'AI matching is unavailable. Check the server model configuration.'
+                : error.status === 429
+                  ? 'AI matching is busy. Please retry.'
+                  : error.status === 400
+                    ? 'Check the length and format of your résumé and answers.'
+                    : 'AI could not finish matching. Retry with your résumé or a shorter excerpt. No credit used.'
       })
       .finally(() => {
         job.expires = Date.now() + (stage === 'prepare' ? ttl : 180000)
@@ -199,13 +201,20 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month 
         const fields = cleanProject({ fields: result.fields }).fields
         if (!fields.name || !fields.headline || !Object.keys(result.bindings).length)
           throw Error('Incomplete mapping')
-        const layout =
-          design.template === undefined
-            ? mappedLayout(design.elements, result.bindings, design.theme)
-            : undefined
-        if (design.template === undefined && !layout?.length) throw Error('Empty layout')
-        const project = cleanProject({ fields, theme: design.theme, layout, generation: source.id })
-        spend.run(owner, source.id, period)
+        // A retained capture already supplies the entire layout. Only older
+        // sources without an archive need the measured layout renderer.
+        const reconstruct = design.template === undefined && !design.archive
+        const layout = reconstruct ? mappedLayout(design.elements, result.bindings, design.theme) : undefined
+        if (reconstruct && !layout?.length) throw Error('Empty layout')
+        const project = cleanProject({
+          fields,
+          theme: design.theme,
+          layout,
+          generation: source.id,
+          clone: !!design.archive,
+        })
+        if (project.clone) saveClone(owner, source.id, period, design, result.bindings, result.omit)
+        else spend.run(owner, source.id, period)
         sources.delete(owner)
         Object.assign(job, {
           state: 'done',

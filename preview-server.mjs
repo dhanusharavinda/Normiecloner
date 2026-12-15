@@ -60,6 +60,12 @@ async function serve(s, req, res) {
   const internal = req.headers['sec-fetch-site'] === 'same-origin'
   if (!internal && !(dest === 'iframe' && url.searchParams.get('preview') === s.key)) return deny()
   if (dest === 'document' || dest === 'serviceworker') return deny()
+  if (s.portfolio) {
+    if (dest === 'iframe' && (url.pathname !== '/' || url.searchParams.get('preview') !== s.key))
+      return deny()
+    s.used = Date.now()
+    if (internal && url.pathname === '/__normie-ping') return res.writeHead(204).end()
+  }
   if (s.budget && --s.budget.requests < 0) return deny(429)
   let path
   try {
@@ -90,7 +96,8 @@ async function serve(s, req, res) {
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    'Permissions-Policy':
+      'camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()',
     'Accept-Ranges': 'bytes',
     'Content-Length': length,
   }
@@ -131,11 +138,24 @@ async function serve(s, req, res) {
   }
   return pipeline(...streams, slice, res)
 }
-async function open(file, parent) {
+async function open(file, parent, portfolio) {
   const zip = await openPromise(file, { autoClose: false, strictFileNames: true })
-  const s = { file, zip, parent, entries: new Map(), routes: new Map(), linked: new Map(), key: randomUUID(), used: Date.now() }
+  const s = {
+    file,
+    zip,
+    parent,
+    entries: new Map(),
+    routes: new Map(),
+    linked: new Map(),
+    key: randomUUID(),
+    used: Date.now(),
+  }
   s.close = () => {
     sessions.delete(s.key)
+    if (s.portfolio) {
+      playbackHosts.delete(s.host)
+      playbacks.delete(s.portfolio.id)
+    }
     s.server?.close()
     s.server?.closeAllConnections()
     zip.close()
@@ -174,13 +194,33 @@ async function open(file, parent) {
         if (!URL.canParse(base) || !/^public\/__capture\/page-[1-5]\.html$/.test(name)) continue
         const raw = await read(s, name, 3000000).catch(() => '')
         if (!raw) continue
-        const fixed = linkPage(raw, base, path => s.entries.has('public' + path) || s.routes.has(path))
+        const fixed = linkPage(raw, base, (path) => s.entries.has('public' + path) || s.routes.has(path))
         if (fixed.html !== raw) s.linked.set(name, Buffer.from(fixed.html))
         if (fixed.repaired) s.repaired = true
       }
     }
     s.code = [...s.entries.keys()].filter((name) => sourceFile.test(name)).sort()
-    if (s.pages.length) {
+    if (portfolio) {
+      if (!s.interactive || !s.pages.length) throw Error('Missing interactive capture')
+      const name = s.routes.get('/')
+      const html = s.linked.get(name)?.toString() || (await read(s, name, 8000000))
+      const code =
+        typeof portfolio.script === 'function'
+          ? portfolio.script(await read(s, 'components/index/BlockDiv1.jsx', 4_000_000).catch(() => ''))
+          : portfolio.script
+      const inject = '<script>' + code + '</script>'
+      const head = /<head(?:\s[^>]*)?>/i
+      s.linked.set(
+        name,
+        Buffer.from(head.test(html) ? html.replace(head, (tag) => tag + inject) : inject + html),
+      )
+      s.portfolio = portfolio
+    }
+    if (portfolio?.domain) {
+      s.host = 'play-' + s.key + '.' + portfolio.domain
+      s.base = 'https://' + s.host
+      playbackHosts.set(s.host, s)
+    } else if (s.pages.length) {
       s.server = http.createServer((req, res) => serve(s, req, res).catch(() => res.destroy()))
       s.server.listen(0, '127.0.0.1')
       await once(s.server, 'listening')
@@ -188,10 +228,55 @@ async function open(file, parent) {
       s.base = 'http://' + s.host
     }
     sessions.set(s.key, s)
-    return { key: s.key, base: s.base, pages: s.pages, code: s.code, interactive: s.interactive, repaired: !!s.repaired }
+    return {
+      key: s.key,
+      base: s.base,
+      pages: s.pages,
+      code: s.code,
+      interactive: s.interactive,
+      repaired: !!s.repaired,
+    }
   } catch (error) {
     s.close()
     throw error
+  }
+}
+
+// Dedicated origins keep captured scripts outside the editor and public
+// portfolio shell. One live origin per generation and trusted parent.
+const playbacks = new Map(),
+  playbackHosts = new Map()
+export function portfolioHost(req, res) {
+  const session = playbackHosts.get(req.headers.host)
+  if (!session) return false
+  serve(session, req, res).catch(() => res.destroy())
+  return true
+}
+export async function playPortfolio(file, parent, { domain, script, generation }) {
+  const id = file + '\n' + parent + '\n' + generation
+  if (!playbacks.has(id)) {
+    if (playbacks.size >= 128) throw Error('No more free playback sessions.')
+    playbacks.set(
+      id,
+      open(file, parent, { id, domain, script }).catch((error) => {
+        playbacks.delete(id)
+        throw error
+      }),
+    )
+  }
+  const playback = await playbacks.get(id)
+  const session = sessions.get(playback.key)
+  session.used = Date.now()
+  return playback.base + '/?preview=' + playback.key
+}
+export function closePortfolios(directory, generation) {
+  for (const session of sessions.values()) {
+    if (
+      session.portfolio &&
+      session.file.startsWith(directory) &&
+      (!generation || session.portfolio.id.endsWith('\n' + generation))
+    )
+      session.close()
   }
 }
 
@@ -207,7 +292,8 @@ export async function withArchivePreview(file, parent, inspect) {
     session.budget = { requests: 1800, bytes: 240_000_000 }
     const quality = JSON.parse(await read(session, 'quality.json', 4194304))
     const tour = await read(session, 'TOUR.md', 65536)
-    return await inspect({ ...preview, quality: quality.summary, tour })
+    const snapshot = () => read(session, 'components/index/BlockDiv1.jsx', 4_000_000).catch(() => '')
+    return await inspect({ ...preview, quality: quality.summary, tour, snapshot })
   } finally {
     session.close()
   }
@@ -218,7 +304,7 @@ export async function previewAPI(req, u, origin, resolve, send) {
     return send({}, undefined, 403)
   const op = u.searchParams.get('action')
   if (op === 'open') {
-    if (sessions.size + pending >= 10)
+    if (sessions.size - playbacks.size + pending >= 10)
       return send({ error: 'Close an unused preview and try again.' }, undefined, 429)
     const file = u.searchParams.get('file')
     if (!/^[\w.-]+\.zip$/.test(file)) return send({ error: 'Invalid project name' }, undefined, 400)
@@ -232,7 +318,7 @@ export async function previewAPI(req, u, origin, resolve, send) {
     }
   }
   const s = sessions.get(u.searchParams.get('key'))
-  if (!s) return send({ error: 'Preview expired. Reopen it to continue.' }, undefined, 410)
+  if (!s || s.portfolio) return send({ error: 'Preview expired. Reopen it to continue.' }, undefined, 410)
   s.used = Date.now()
   if (op === 'close') s.close()
   else if (op === 'code') {

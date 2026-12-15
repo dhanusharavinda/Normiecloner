@@ -411,6 +411,44 @@ input[type='color'] {
   flex: 1;
   min-height: 0;
   background: #e2e7e8;
+  position: relative;
+}
+#cloneView {
+  height: 100%;
+  margin: auto;
+}
+#stage.phone #cloneView {
+  max-width: 390px;
+}
+#stage:has(#clonePreview:not([hidden]), #building:not([hidden])) #cloneView {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+#elementEditor {
+  background: var(--tint);
+  padding: 14px;
+  border-radius: 12px;
+}
+#elementEditor p {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#elementEditor #element {
+  text-overflow: ellipsis;
+}
+#start #compare {
+  width: 100%;
+  margin-top: 10px;
+}
+#pick[aria-pressed='true'] {
+  border-color: var(--bright);
+}
+@media (max-width: 740px) {
+  .toolbar #pick {
+    display: block;
+    font-size: 13px;
+  }
 }
 iframe {
   border: none;

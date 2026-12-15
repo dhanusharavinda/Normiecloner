@@ -2,6 +2,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { createClones } from './studio-clones.mjs'
+import { portfolioHost } from './preview-server.mjs'
+import { mountClone } from './portfolio/clone-view.mjs'
 import { gzipSync } from 'node:zlib'
 import { minify } from 'terser'
 import { createAuth } from './studio-auth.mjs'
@@ -10,7 +13,7 @@ import { createFlow } from './portfolio-flow.mjs'
 import { animatePortrait } from './portfolio/portrait.mjs'
 import { hasScene } from './portfolio/layout.mjs'
 import { cleanProject } from './portfolio/model.mjs'
-import { renderPage } from './portfolio/render.mjs'
+import { renderPage, escape } from './portfolio/render.mjs'
 import { animate } from './portfolio/motion.mjs'
 
 const root = import.meta.dirname
@@ -38,6 +41,7 @@ const files = {
   '/studio/render.mjs': 'portfolio/render.mjs',
   '/studio/motion.mjs': 'portfolio/motion.mjs',
   '/studio/portrait.mjs': 'portfolio/portrait.mjs',
+  '/studio/clone-view.mjs': 'portfolio/clone-view.mjs',
   '/studio/layout.mjs': 'portfolio/layout.mjs',
   '/studio/pdf.min.mjs': 'node_modules/pdfjs-dist/build/pdf.min.mjs',
   '/studio/pdf.worker.min.mjs': 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
@@ -123,7 +127,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const published = db.prepare('SELECT slug,version,project FROM sites WHERE owner=?')
   const siteOwner = db.prepare('SELECT owner FROM sites WHERE slug=?')
   const live = db.prepare(
-    'SELECT version,CASE WHEN ? THEN packed ELSE html END AS bytes FROM sites WHERE slug=?',
+    'SELECT owner,version, CASE WHEN length(html)=0 THEN project ELSE NULL END AS interactive, CASE WHEN ? THEN packed ELSE html END AS bytes FROM sites WHERE slug=?',
   )
   const save = db.prepare(`INSERT INTO sites VALUES (?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
     slug=excluded.slug,version=excluded.version,project=excluded.project,html=excluded.html,packed=excluded.packed`)
@@ -132,8 +136,10 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const left = (owner, period = month()) => creditLimit - (used.get(owner, period)?.used || 0)
   const publicLink = (slug) => (domain ? 'https://' + slug + '.' + domain : origin + '/p/' + slug)
   const serveAsset = assets()
+  const clones = createClones(db, directory, domain, spend)
   const flow = createFlow({
-    read: read || cloneReader({ hosted, directory, resolveArchive }),
+    read: read || cloneReader({ hosted, domain, directory, resolveArchive }),
+    saveClone: clones.saveClone,
     hosted,
     mapper,
     left,
@@ -145,11 +151,42 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const motionScript = scriptFor(animate)
   const portraitScript = scriptFor(animatePortrait)
   const digest = hash(motionScript)
-  function serveSite(slug, req, res) {
+  async function serveSite(slug, req, res) {
     if (!validSlug.test(slug)) return res.writeHead(404).end()
     const gzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '')
     const row = live.get(Number(gzip), slug)
     if (!row) return res.writeHead(404).end()
+    if (row.interactive) {
+      const project = JSON.parse(row.interactive)
+      const view = await clones.view(row.owner, project.generation, new URL(publicLink(slug)).origin)
+      const data = JSON.stringify({ view, project }).replaceAll('<', '\\u003c')
+      const script =
+        'const {view,project}=' +
+        data +
+        ';(' +
+        mountClone.toString().replaceAll('\r\n', '\n') +
+        ')(document.querySelector("main"), view).paint(project,false)'
+      const html =
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' +
+        escape(project.fields.name + ' | ' + project.fields.headline) +
+        '</title><style>body{margin:0}main{display:block;width:100%;height:100dvh}</style></head>' +
+        '<body><main>' +
+        escape(project.fields.name) +
+        '</main><script>' +
+        script +
+        '</script></body></html>'
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; script-src 'sha256-" +
+          hash(script) +
+          "'; style-src 'unsafe-inline'; frame-src " +
+          new URL(view.url).origin +
+          "; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      )
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      if (gzip) res.setHeader('Content-Encoding', 'gzip')
+      return res.end(gzip ? gzipSync(html, { level: 3 }) : html)
+    }
     const tag = '"' + row.version + '"'
     res.setHeader('ETag', tag)
     res.setHeader('Vary', 'Accept-Encoding')
@@ -179,16 +216,19 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       const path = url.pathname
       const get = req.method === 'GET' || req.method === 'HEAD'
       if (hostname !== base.host) {
+        if (domain && portfolioHost(req, res)) return
         if (domain && hostname.endsWith('.' + domain) && path === '/' && get)
-          return serveSite(hostname.slice(0, -domain.length - 1), req, res)
+          return await serveSite(hostname.slice(0, -domain.length - 1), req, res)
         return res.writeHead(404).end()
       }
-      if (get && !domain && path.startsWith('/p/')) return serveSite(path.slice(3), req, res)
+      if (get && !domain && path.startsWith('/p/')) return await serveSite(path.slice(3), req, res)
       res.setHeader('X-Robots-Tag', 'noindex, nofollow')
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'self'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'self' " +
+          (hosted ? (domain ? 'https://*.' + domain : '') : 'http://127.0.0.1:*') +
+          "; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       )
       if (get && (path === '/' || path === '/studio/'))
         return res.writeHead(302, { Location: '/studio' }).end()
@@ -230,6 +270,10 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         return json(job)
       }
       if (get) return res.writeHead(404).end()
+      if (action === 'play') {
+        const { id } = await readBody(req, 2048)
+        return json(await clones.view(owner, id, origin))
+      }
       if (action === 'prepare') return json(flow.prepare(owner, await readBody(req, 18000)))
       if (action === 'import') return json(flow.generate(owner, await readBody(req, 135000)))
       if (!['publish', 'unpublish'].includes(action)) return res.writeHead(404).end()
@@ -238,6 +282,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       if ((previous?.version ?? null) !== body.version)
         fail(409, 'Another tab changed this site. Reload to review the latest version.')
       if (action === 'unpublish') {
+        if (previous) clones.revoke(JSON.parse(previous.project).generation)
         remove.run(owner)
         return json({ removed: true })
       }
@@ -258,6 +303,22 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         fail(400, 'Add your name and headline before publishing.')
       if (!previous && (!project.generation || !credited.get(owner, project.generation)))
         fail(409, 'Generate a portfolio with your résumé before publishing.')
+      if (project.clone) {
+        const content = clones.lookup(owner, project.generation)
+        const slots = JSON.parse(content.slots)
+        if (
+          Object.keys(project.edits).some(
+            (id) => !slots.some((slot) => slot.id === id && ['text', 'link'].includes(slot.kind)),
+          ) ||
+          Object.keys(project.imageEdits).some(
+            (id) => !slots.some((slot) => slot.id === id && slot.kind === 'image'),
+          )
+        )
+          fail(400, 'Unknown element in this portfolio.')
+        const version = randomUUID()
+        save.run(owner, slug, version, JSON.stringify(project), Buffer.alloc(0), Buffer.alloc(0))
+        return json({ url: publicLink(slug), slug, version })
+      }
       const animated = !project.fields.portrait && ['webgl', 'ambient'].includes(project.theme.motion)
       const script = hasScene(project) ? portraitScript : animated ? motionScript : ''
       const html = Buffer.from(renderPage(project, script))
@@ -274,6 +335,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
     }
   }
   handle.close = () => {
+    clones.close()
     flow.close()
     db.close()
   }

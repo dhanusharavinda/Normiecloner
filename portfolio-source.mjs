@@ -1,4 +1,6 @@
-import { mkdtemp, mkdir, unlink, rmdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, unlink, rmdir, copyFile, constants, utimes } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import path from 'node:path'
 import { build } from './clone-build.mjs'
 import { analyzeClone } from './clone-analysis.mjs'
@@ -36,14 +38,35 @@ export function templateSource(index) {
   return { host: templates[index][0], template: index, theme, elements }
 }
 
-export function cloneReader({ hosted, directory, resolveArchive }) {
+// Preserve the verified build, including styles, motion and local assets.
+// Neither the original path nor a user-supplied filename becomes a public route.
+async function retainCapture(file, directory) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  const archive = hash.digest('hex')
+  const folder = path.resolve(directory, 'playback')
+  await mkdir(folder, { recursive: true })
+  const target = path.join(folder, archive + '.zip')
+  try {
+    await copyFile(file, target, constants.COPYFILE_EXCL)
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+  }
+  const now = new Date()
+  await utimes(target, now, now)
+  return archive
+}
+
+export function cloneReader({ hosted, directory, resolveArchive, domain }) {
   return async function read(address, progress) {
+    if (hosted && !domain) throw Object.assign(Error('Missing playback domain'), { status: 501 })
     if (address.startsWith('archive:')) {
       const file = address.slice(8)
       if (hosted || !resolveArchive || !/^[\w.-]+\.zip$/.test(file)) throw Error('Invalid archive')
       progress('Checking saved playback')
-      const result = await analyzeClone(resolveArchive(file))
-      return { ...result, file }
+      const path = resolveArchive(file)
+      const result = await analyzeClone(path)
+      return { ...result, file, archive: await retainCapture(path, directory) }
     }
     const url = publicURL(address)
     const folder = path.resolve(directory, 'captures')
@@ -59,7 +82,8 @@ export function cloneReader({ hosted, directory, resolveArchive }) {
     try {
       await build(job, url.href, 1, true, { privateFile, hosted })
       progress('Checking the cloned page and measuring its elements')
-      return await analyzeClone(privateFile)
+      const result = await analyzeClone(privateFile)
+      return { ...result, archive: await retainCapture(privateFile, directory) }
     } finally {
       await unlink(privateFile).catch((error) => {
         if (error.code !== 'ENOENT') throw error

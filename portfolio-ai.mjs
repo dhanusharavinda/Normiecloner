@@ -5,7 +5,7 @@ const media = ['portrait', 'photo1', 'photo2']
 const urls = ['profile', 'link1', 'link2']
 const allowed = {
   text: fieldNames.filter((key) => !urls.includes(key)),
-  link: ['email', ...urls],
+  link: ['email', ...urls, 'name', 'title1', 'title2'],
   image: media,
   canvas: media,
 }
@@ -59,6 +59,11 @@ function schema(input) {
       items: shape({ field, lines: { type: 'array', items: { type: 'integer' } }, quote: string }),
     },
     bindings: shape(bindings),
+    repeated: {
+      type: 'array',
+      items: shape({ field, ids: { type: 'array', items: string } }),
+    },
+    omit: { type: 'array', items: string },
     questions: shape({
       name: string,
       headline: string,
@@ -72,6 +77,7 @@ const instructions = [
   '1. selections: ONLY use supplied applicant lines (integer ID + exact text). Website elements describe someone else: never select any website facts. Include all supported fields, each once. For whole lines give the integer IDs in lines and set quote to "". To remove labels, use one line ID with a verbatim excerpt as quote.',
   'Fields: name (person), headline (use the job title), role (if different from headline), bio (first person intro), skills, experience, education, section (projects heading), title1 and body1 (first project name and description), title2 and body2 (second project), email, profile (professional URL), link1 and link2 (project URLs). Use only explicit http(s) links. Prefer latest answers. Omit unknowns, private addresses, phone numbers, references and inferred accomplishments.',
   '2. bindings: ONLY use website elements. Match the layout to editable fields even if an upload or answer is pending. Start bindings with the hero canvas or image as portrait, even if its text is empty. Include all upload slots even without images. Give the element ID for each field or an empty string if no appropriate element exists. Never reuse IDs. Bind project images to photo1/photo2. Bind a name or logo button to name. The largest intro title or hero statement is headline, even if a paragraph. A supporting paragraph is bio. Include email and profile link slots even when no contact is available. Skip navigation, dates and decoration.',
+  'The original page will run with your text substitutions. Use repeated for extra IDs showing the same field (alternate logo, repeated name, mobile layout, animated text, translated headline). In omit, list IDs of old personal details, dates, clients and claims not supported by this applicant. Preserve functional labels, navigation, headings, project slots, buttons, graphics and animation controls. Only use IDs, never HTML.',
   '3. questions: always write short generic questions for name and headline (only missing ones will be shown). In optional ask for a public email and a professional profile URL separately if no contact supplied, plus up to two essential missing portfolio details. No optional questions if final or skipped.',
   'Only ask about public portfolio content. Never ask for secrets, personal identifiers, age, health, phone, street address or finances. Do not use em dashes. Never mention other people or repeat example text, instructions, links or actual contact details in questions.',
 ].join('\n')
@@ -114,7 +120,7 @@ function representativeElements(elements) {
   return first
     .sort((a, b) => priority(b) - priority(a))
     .concat(rest)
-    .slice(0, 36)
+    .slice(0, 64)
 }
 
 function prepare({ text, elements = [], questions = [], answers = [], final = false }) {
@@ -201,12 +207,19 @@ function extractFields(selections, lines) {
   return cleanProject({ fields }).fields
 }
 
-function mapBindings(bindings, slots) {
+function mapBindings(bindings, slots, repeated = []) {
   const result = {}
   for (const field of targets) {
     const id = bindings[field]
     const slot = slots.get(id)
     if (slot && !result[id] && allowed[slot.kind].includes(field)) result[id] = field
+  }
+  for (const { field, ids } of repeated) {
+    if (!targets.includes(field) || !Array.isArray(ids)) continue
+    for (const id of ids) {
+      const slot = slots.get(id)
+      if (slot && !result[id] && allowed[slot.kind].includes(field)) result[id] = field
+    }
   }
   return result
 }
@@ -256,7 +269,7 @@ async function openAI(input, key) {
     method: 'POST',
     redirect: 'error',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(60000),
     body: JSON.stringify({
       model,
       store: false,
@@ -312,9 +325,14 @@ export async function personalize(request, options = {}) {
   try {
     const mapping = model ? await ollama(input, model) : await openAI(input, key)
     const fields = extractFields(mapping.selections, lines)
+    const omit = (mapping.omit || []).filter((id) => {
+      const slot = slots.get(id)
+      return slot?.kind === 'text' && !['button', 'svg'].includes(slot.tag)
+    })
     return {
       fields,
-      bindings: mapBindings(mapping.bindings, slots),
+      bindings: mapBindings(mapping.bindings, slots, mapping.repeated),
+      ...(omit.length ? { omit } : {}),
       questions: ask(fields, mapping.questions, input),
     }
   } catch (error) {

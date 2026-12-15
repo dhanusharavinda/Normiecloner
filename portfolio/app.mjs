@@ -1,5 +1,6 @@
 import { limits, preset, templates, cleanProject } from './model.mjs'
 import { animatePortrait } from './portrait.mjs'
+import { mountClone } from './clone-view.mjs'
 import { hasScene } from './layout.mjs'
 import { markup, stylesheet } from './render.mjs'
 import { animate } from './motion.mjs'
@@ -140,6 +141,7 @@ function tab(id) {
     $(button.dataset.tab).hidden = !match
   }
   document.querySelector('.scroll').scrollTop = 0
+  if (project.clone) pickMode(id === 'content')
 }
 for (const button of selectAll('[data-tab]'))
   button.onclick = () => {
@@ -166,7 +168,16 @@ function persist() {
   }
 }
 function snapshot() {
-  return { project: { ...project, fields: { ...project.fields }, theme: { ...project.theme } }, selected }
+  return {
+    project: {
+      ...project,
+      edits: { ...project.edits },
+      imageEdits: { ...project.imageEdits },
+      fields: { ...project.fields },
+      theme: { ...project.theme },
+    },
+    selected,
+  }
 }
 function record(field) {
   const now = Date.now()
@@ -197,7 +208,125 @@ window.addEventListener('pagehide', () => {
   if (saveTimer) persist()
 })
 
+let player,
+  playback,
+  picking = false
+function pickMode(enabled) {
+  picking = enabled
+  $('pick').setAttribute('aria-pressed', String(enabled))
+  $('pick').textContent = enabled ? 'Interact' : 'Click to edit'
+  player?.paint(project, picking)
+}
+$('pick').onclick = () => (picking ? pickMode(false) : tab('content'))
+$('editPortfolio').onclick = () => {
+  compare(false)
+  tab('content')
+}
+function releaseClone() {
+  player?.destroy()
+  player = playback = null
+  picking = false
+}
+function editTarget(slot, managed) {
+  if (!project.clone || !canEdit() || busy) return
+  if ($('content').hidden) tab('content')
+  managed ||= slot?.managed
+  const image = slot?.kind === 'image' && !managed
+  $('imageChoice').hidden = !image
+  $('imageField').value = image ? project.imageEdits?.[slot.id] || '' : ''
+  const field = managed || $('imageField').value || slot?.field
+  const control = controls.get(field)
+  $('element').value = slot?.id || ''
+  const custom = slot && !managed && ['text', 'link'].includes(slot.kind) && slot.tag !== 'svg'
+  $('customCopy').hidden = !custom
+  $('binding').textContent = control ? 'Linked to ' + (labels[field] || 'your image') + '.' : ''
+  if (custom) $('replacement').value = project.edits[slot.id] ?? project.fields[field] ?? slot.text
+  if (image && !control) {
+    $('imageField').focus()
+  } else if (control && !(slot && Object.hasOwn(project.edits, slot.id))) {
+    const details = control.closest('details')
+    if (details) details.open = true
+    control.focus({ preventScroll: true })
+    control.scrollIntoView({ block: 'center' })
+  } else if (custom) {
+    $('replacement').focus()
+    $('replacement').select()
+  }
+}
+$('element').onchange = () => {
+  const slot = playback?.slots?.find((s) => s.id === $('element').value)
+  if (slot) player?.focus(slot.id)
+  editTarget(slot)
+}
+$('imageField').onchange = () => {
+  const id = $('element').value
+  if (!id || !project.clone) return
+  record()
+  project.imageEdits ||= {}
+  const field = $('imageField').value
+  if (field) project.imageEdits[id] = field
+  else delete project.imageEdits[id]
+  changed()
+  editTarget(playback.slots.find((s) => s.id === id))
+}
+$('replacement').oninput = () => {
+  const id = $('element').value
+  if (!id || !project.clone) return
+  record('copy:' + id)
+  project.edits[id] = $('replacement').value
+  $('binding').textContent = 'Custom text for this element only.'
+  changed()
+}
+$('revertCopy').onclick = () => {
+  const id = $('element').value
+  if (!id || !project.clone) return
+  record()
+  delete project.edits[id]
+  $('element').onchange()
+  changed()
+}
+function displayClone() {
+  const id = project.generation
+  if (playback?.id === id) {
+    player?.paint(project, picking)
+    const slot = playback.slots?.find((s) => s.id === $('element').value)
+    if (slot?.kind === 'image') $('imageField').value = project.imageEdits?.[slot.id] || ''
+    else if (slot && document.activeElement !== $('replacement'))
+      $('replacement').value = project.edits[slot.id] ?? project.fields[slot.field] ?? slot.text
+    return
+  }
+  releaseClone()
+  picking = !$('content').hidden
+  pickMode(picking)
+  const current = (playback = { id })
+  $('element').replaceChildren(new Option('Select text or an image', ''))
+  $('imageChoice').hidden = true
+  $('customCopy').hidden = true
+  $('binding').textContent = ''
+  api('play', { id })
+    .then((descriptor) => {
+      if (playback !== current) return
+      current.slots = descriptor.slots
+      for (const slot of current.slots) {
+        if (!slot.selector || slot.kind === 'canvas') continue
+        const title = slot.text || slot.field || slot.kind
+        $('element').add(new Option(slot.section + ' · ' + title.slice(0, 64), slot.id))
+      }
+      player = mountClone($('cloneView'), descriptor, {
+        select: editTarget,
+        warn: (message) => note(message, true),
+      })
+      player.paint(project, picking)
+    })
+    .catch((err) => {
+      if (playback !== current) return
+      releaseClone()
+      error(err)
+    })
+}
+
 function reveal(field) {
+  if (project.clone && !sample) return
   const group = Object.keys(groups).find((name) => groups[name].includes(field))
   const doc = frame.contentDocument
   if (!group || !doc) return
@@ -212,8 +341,20 @@ function paint() {
     ? 'What name should visitors see?'
     : !f.headline?.trim()
       ? 'What should someone remember about your work?'
-      : 'Only filled fields will appear on your site.'
+      : view.clone
+        ? 'Select text in the preview to edit it. Check the original images and text before publishing.'
+        : 'Only filled fields will appear on your site.'
   cancelAnimationFrame(renderFrame)
+  $('elementEditor').hidden = !view.clone
+  $('cloneView').hidden = !view.clone
+  frame.hidden = !!view.clone
+  document.querySelector('[data-tab=style]').hidden = !!view.clone
+  if (view.clone) {
+    stopMotion()
+    displayClone()
+    return
+  }
+  releaseClone()
   renderFrame = requestAnimationFrame(() => {
     const doc = frame.contentDocument
     if (!doc?.body) return
@@ -444,6 +585,7 @@ function price() {
   for (const button of selectAll('[data-tab]'))
     button.disabled = button.dataset.tab === 'start' ? busy : locked
   $('desktop').hidden = $('phone').hidden = !$('clonePreview').hidden || !$('building').hidden
+  $('pick').hidden = $('desktop').hidden || !project.clone || !canEdit()
   $('previewLabel').textContent = !$('building').hidden
     ? 'Checking design'
     : !$('clonePreview').hidden
@@ -591,6 +733,9 @@ async function follow(job) {
   if (portrait) project.fields.portrait = portrait
   selected = job.template === undefined ? 'custom' : String(job.template)
   $('summary').textContent = 'AI matched ' + job.matches + ' design elements to your portfolio.'
+  $('editingTip').textContent = project.clone
+    ? 'Choose Edit portfolio to change text in the running clone. Check the original images, animations and text before publishing.'
+    : 'Click text or images in the preview to edit. Review your details before publishing.'
   const preview = source?.preview
   reset()
   if (preview) {
@@ -698,6 +843,9 @@ $('publish').onclick = () => {
   $('scope').textContent = user.hosted
     ? 'Anyone with the link can see all filled fields and images.'
     : 'This link works on this computer while Normie is running. It includes all filled fields and images.'
+  if (project.clone)
+    $('scope').textContent +=
+      ' This page runs captured scripts. Review any remaining original images, claims and contact details.'
   $('review').textContent = f.email
     ? 'Visible contact email · ' + f.email
     : 'Empty fields and preview prompts stay private.'

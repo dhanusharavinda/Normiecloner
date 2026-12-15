@@ -64,6 +64,35 @@ test('one AI call maps applicant lines to template placeholders and media slots'
   })
 })
 
+test('one identity can replace repeated labels and only obsolete text can be omitted', async (t) => {
+  const elements = [
+    ...request.elements,
+    { id: 'e6', kind: 'text', tag: 'span', text: 'Previous author' },
+    { id: 'e7', kind: 'text', tag: 'p', text: 'Previous awards' },
+    { id: 'e8', kind: 'text', tag: 'button', text: 'Start motion' },
+  ]
+  t.mock.method(globalThis, 'fetch', async () =>
+    openAIResponse({
+      ...mapping,
+      repeated: [
+        { field: 'name', ids: ['e1', 'e6', 'e4', 'e94'] },
+        { field: 'unknown', ids: ['e7'] },
+      ],
+      omit: ['e2', 'e3', 'e4', 'e7', 'e8', 'e90'],
+    }),
+  )
+  const result = await personalize({ ...request, elements }, credentials)
+  assert.deepEqual(result.bindings, {
+    e1: 'headline',
+    e2: 'email',
+    e3: 'photo1',
+    e4: 'portrait',
+    e5: 'profile',
+    e6: 'name',
+  })
+  assert.deepEqual(result.omit, ['e7'])
+})
+
 test('untrusted output cannot add website copy, unsupported bindings, credentials or invented fields', async (t) => {
   const response = {
     selections: [
@@ -249,7 +278,7 @@ test('bounded mapping retains primary headings, contact and final answers after 
   )
   const { input } = JSON.parse(network.mock.calls[0].arguments[1].body)
   assert.ok(Buffer.byteLength(input) <= 14000)
-  assert.ok(JSON.parse(input).website_layout_only.length <= 36)
+  assert.ok(JSON.parse(input).website_layout_only.length <= 64)
   assert.deepEqual(result.bindings, { e99: 'headline', e100: 'email' })
   assert.deepEqual(result.fields, { name: 'Nia Byrne', headline: 'Junior designer' })
   await assert.rejects(personalize({ text: 'a'.repeat(9001) }, credentials), { status: 400 })

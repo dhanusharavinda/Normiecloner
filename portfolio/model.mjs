@@ -120,5 +120,21 @@ export function cleanProject(project) {
   if (layout.length) result.layout = layout
   if (typeof project.generation === 'string' && /^[a-f0-9-]{36}$/.test(project.generation))
     result.generation = project.generation
+  if (result.generation && project.clone === true) {
+    result.clone = true
+    result.imageEdits = {}
+    for (const [id, field] of Object.entries(project.imageEdits || {})) {
+      if (!/^e(?:[1-9]\d?|100)$/.test(id) || !['portrait', 'photo1', 'photo2', 'hide'].includes(field))
+        throw Error('Invalid image selection.')
+      result.imageEdits[id] = field
+    }
+    result.edits = {}
+    for (const [id, value] of Object.entries(project.edits || {})) {
+      if (!/^e(?:[1-9]\d?|100)$/.test(id) || typeof value !== 'string') throw Error('Invalid element edit.')
+      if (value.length > 2000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value))
+        throw Error('Shorten the selected text.')
+      result.edits[id] = value
+    }
+  }
   return result
 }

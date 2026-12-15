@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { zipSync, strToU8 } from 'fflate'
 import { analyzeClone } from './clone-analysis.mjs'
+import { launchBrowser } from './browser.mjs'
 import { cleanTheme } from './portfolio/model.mjs'
 
 async function fixture(t, html, summary = { build: 'passed' }) {
@@ -83,6 +84,64 @@ test('measures a rendered offline clone and blocks requests to other listeners',
   assert.equal(preview.readUInt16BE(start + 5), 600)
 })
 
+test('structural paths resolve animated headings, SVG branding and hidden card content on replay', async (t) => {
+  const html =
+    '<header class="site-logo"><a href="/"><svg width="80" height="24">' +
+    '<rect width="80" height="24" fill="#222"/></svg></a></header>' +
+    '<main id="unstable:id[private]"><h1>My portfolio</h1>' +
+    '<div style="opacity:0"><span>F</span><span>o</span><span>l</span><span>i</span><span>o</span></div>' +
+    '<p style="transform:translateX(120vw)">Arrives from the side</p>' +
+    '<a href="/contact"><span>Contact</span> <span>Contact</span></a>' +
+    '<section data-framer-name="Featured Works" style="margin-top:1100px;visibility:hidden;opacity:0">' +
+    '<a href="/work"><h2>First case</h2><p>First caption</p></a>' +
+    '<a href="/work2"><h2>Second case</h2><p>Second caption</p></a>' +
+    '<p><script type="application/json">"private"</script></p></section>' +
+    '<div role="dialog"><p>private</p></div><p hidden>private</p>' +
+    '<nav style="opacity:0"><a href="#">private</a></nav>' +
+    '<div>'.repeat(26) +
+    '<p>Too deep</p>' +
+    '</div>'.repeat(26) +
+    '<footer>Footer</footer></main>'
+  const file = await fixture(t, html)
+  const { elements } = await analyzeClone(file)
+  assert.equal(new Set(elements.map((el) => el.selector)).size, elements.length)
+  assert.doesNotMatch(JSON.stringify(elements), /private|Too deep|unstable/)
+  for (const { selector } of elements) {
+    assert.ok(selector.length <= 512)
+    assert.match(selector, /^body(?:>[a-z][a-z0-9-]{0,31}:nth-of-type\([1-9]\d{0,3}\)){1,24}$/)
+  }
+  assert.ok(elements.some((el) => el.tag === 'svg' && el.kind === 'text' && el.text === 'Brand logo'))
+  assert.ok(elements.some((el) => el.text === 'Arrives from the side'))
+  assert.ok(elements.some((el) => el.kind === 'link' && el.text === 'Contact'))
+  assert.ok(elements.some((el) => el.text === 'Folio'))
+  assert.ok(!elements.some((el) => el.text.length === 1))
+  assert.ok(elements.some((el) => el.tag === 'h2' && el.section === 'projects' && el.y > 900))
+  assert.ok(elements.some((el) => el.kind === 'link' && el.section === 'projects'))
+  assert.ok(elements.some((el) => el.tag === 'p' && el.text === 'Second caption'))
+
+  // Hydration can change IDs and add script/style siblings before edits.
+  const browser = await launchBrowser({ chromiumSandbox: true })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setContent('<!doctype html>' + html)
+  const replay = await page.evaluate((elements) => {
+    const main = document.querySelector('main')
+    main.id = 'remounted'
+    document.body.prepend(document.createElement('style'))
+    main.prepend(document.createElement('script'))
+    const section = document.querySelector('section')
+    section.style.visibility = 'visible'
+    section.style.opacity = 1
+    for (const { selector, tag, text } of elements) {
+      const matches = document.querySelectorAll(selector)
+      if (matches.length !== 1 || matches[0].localName !== tag) return null
+      if (text === 'Second caption') matches[0].textContent = 'Updated'
+    }
+    return Array.from(section.querySelectorAll('a p'), (el) => el.textContent)
+  }, elements)
+  assert.deepEqual(replay, ['First caption', 'Updated'])
+})
+
 test('refuses unsuccessful or incomplete saved captures', async (t) => {
   for (const summary of [
     { build: 'failed' },
@@ -111,6 +170,7 @@ test('records the size of a rendered web component canvas without accessing its 
   const { elements } = await analyzeClone(file)
   assert.equal(elements.length, 1)
   assert.equal(elements[0].kind, 'canvas')
+  assert.equal(elements[0].selector, '')
   assert.equal(elements[0].w, 640)
   assert.equal(elements[0].h, 240)
   assert.equal(elements[0].text, '')

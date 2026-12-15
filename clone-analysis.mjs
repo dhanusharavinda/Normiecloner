@@ -1,17 +1,48 @@
 import { isAbsolute } from 'node:path'
 import { launchBrowser } from './browser.mjs'
 import { withArchivePreview } from './preview-server.mjs'
+import { bombayAssets, bombayVisuals } from './portfolio/clone-bombay.mjs'
 import { publicURL, sampleDesign } from './reference.mjs'
 import { cleanTheme } from './portfolio/model.mjs'
 import { state, tagCanvas, settle } from './motion.mjs'
 
-const parent = 'http://normie.invalid'
+// The intercepted parent never leaves the browser. Serve it in a secure
+// context so loopback captures retain APIs such as crypto.randomUUID().
+const parent = 'https://normie.invalid'
 const viewport = { width: 1440, height: 900 }
 const invalid = 'This capture did not render correctly. Rebuild the page or choose a different capture.'
 
-// Runs inside the isolated capture. Only geometry, typography and short display
-// labels leave the page. Never return HTML, attributes, URLs or form values.
+// Only structural paths cross the sandbox boundary. No arbitrary selectors,
+// attributes, URLs, markup, form values or JavaScript from the original page.
+const selectorPattern = /^body(?:>[a-z][a-z0-9-]{0,31}:nth-of-type\([1-9]\d{0,3}\)){1,24}$/
+
+// Runs inside the isolated capture.
 function measureElements() {
+  // Count siblings of the same tag only. An inserted script, stylesheet or
+  // animation helper of a different type will not shift these addresses.
+  const paths = new WeakMap([[document.body, 'body']])
+  function selectorFor(el, depth = 0) {
+    if (paths.has(el)) return paths.get(el)
+    if (!el.parentElement || depth >= 24 || !/^[a-z][a-z0-9-]{0,31}$/.test(el.localName)) return ''
+    const root = selectorFor(el.parentElement, depth + 1)
+    if (!root) return ''
+    let index = 1
+    for (let prev = el.previousElementSibling; prev; prev = prev.previousElementSibling) {
+      if (prev.localName === el.localName) index++
+    }
+    const path = root + '>' + el.localName + ':nth-of-type(' + index + ')'
+    if (path.length > 512 || index > 9999 || path.split('>').length > 25) return ''
+    paths.set(el, path)
+    return path
+  }
+  // Letter-by-letter animation often creates one div per glyph, so innerText
+  // reports a line break after every character. Keep the whole wrapper.
+  function splitLabel(el) {
+    if (el.childElementCount < 3 || el.childElementCount > 320) return false
+    return Array.from(el.children).every(
+      (part) => part.matches('span,div,i,b,em') && part.textContent.length <= 2,
+    )
+  }
   const hex = (color) => {
     const match = color.match(/^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/)
     if (!match || Number(match[4]) < 0.1) return null
@@ -36,7 +67,8 @@ function measureElements() {
       const heading = node.matches('section, article, [role=region]') ? node.querySelector('h2,h3') : null
       const label = [
         node.id,
-        node.className,
+        node.getAttribute('class'),
+        node.getAttribute('data-framer-name'),
         node.getAttribute('aria-label'),
         heading?.textContent?.slice(0, 60),
       ]
@@ -44,11 +76,11 @@ function measureElements() {
         .slice(0, 400)
         .replace(/[_-]/g, ' ')
       if (/\b(experience|career|jobs|employment|timeline)\b/i.test(label)) return 'experience'
-      if (/\b(projects?|portfolio|work|gallery|case studies)\b/i.test(label)) return 'projects'
+      if (/\b(projects?|portfolio|works?|gallery|case studies)\b/i.test(label)) return 'projects'
       if (/\b(contact|socials?|connect)\b/i.test(label)) return 'contact'
-      if (/\b(skills|stack|expertise|tools|technologies|services)\b/i.test(label)) return 'skills'
+      if (/\b(skills|stack|expertise|tools|technologies|services?)\b/i.test(label)) return 'skills'
       if (/\b(education|training|qualifications)\b/i.test(label)) return 'education'
-      if (/\b(about|bio)\b/i.test(label)) return 'about'
+      if (/\b(about|bio|mission|vision|missionvision)\b/i.test(label)) return 'about'
       if (/\b(intro|hero)\b/i.test(label)) return 'hero'
       if (node.matches('nav,[role=navigation]')) return 'header'
     }
@@ -60,6 +92,7 @@ function measureElements() {
   const elements = shadow.slice(0, 12).map(({ x, y, w, h }) => ({
     kind: 'canvas',
     tag: 'canvas',
+    selector: '',
     section: 'hero',
     text: '',
     x: x + scrollX,
@@ -74,30 +107,61 @@ function measureElements() {
     font: 'sans',
   }))
   const grouped = new WeakSet()
+  const headings = 'h1,h2,h3,h4,h5,h6,[role=heading]'
+  const excluded = [
+    'script,style,noscript,template,form,input,textarea,select,dialog,[hidden],[contenteditable]',
+    '[role=progressbar],[role=menu],[role=dialog],[class*="preloader" i],[class*="tweakpane" i]',
+    '[class*="loading__" i],[class*="soundintro" i],[data-framer-name="Start"]',
+  ].join(',')
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
   let scanned = 0
-  for (let el = walker.nextNode(); el && scanned++ < 5000 && elements.length < 100; el = walker.nextNode()) {
-    if (
-      !(el instanceof HTMLElement) ||
-      el.closest('script,style,noscript,template,form,input,textarea,select')
-    )
-      continue
-    const image = el.localName === 'img' && el.naturalWidth > 0
+  for (let el = walker.nextNode(); el && scanned++ < 5000 && elements.length < 320; el = walker.nextNode()) {
+    const logo =
+      el instanceof SVGSVGElement &&
+      el.closest(
+        '[class*="logo" i],[id*="logo" i],[aria-label*="logo" i],[class*="wordmark" i],[class*="brand" i]',
+      )
+    const curved = el instanceof SVGTextElement && el.querySelector('textPath')
+    if (!(el instanceof HTMLElement || logo || curved) || el.closest(excluded)) continue
+    // Lazy images may not have decoded before the first viewport is captured.
+    const image = el.localName === 'img' && (el.naturalWidth > 0 || el.matches('[src],[srcset]'))
     const canvas = el.localName === 'canvas'
-    const link = el.matches('a,[role=link]')
-    const semantic = el.matches('h1,h2,h3,h4,h5,h6,p,blockquote,figcaption,[role=heading]')
+    const anchor = el.matches('a,[role=link]')
+    const home =
+      anchor &&
+      el.closest('header,nav,[role=banner],[role=navigation]') &&
+      /^(?:\/|\.\/|#top)$/.test(el.getAttribute('href')) &&
+      !/^(?:home|top)$/i.test(el.textContent.trim())
+    const link = anchor && !home
+    const semantic = el.matches(headings + ',p,blockquote,figcaption')
+    const split =
+      splitLabel(el) || (semantic && el.childElementCount === 1 && splitLabel(el.firstElementChild))
     if (
       !canvas &&
       !image &&
-      !link &&
+      !anchor &&
+      !logo &&
+      !curved &&
+      !split &&
       !semantic &&
       !Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.data.trim())
     )
       continue
-    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
+    if (!el.checkVisibility()) continue
     const rect = el.getBoundingClientRect()
-    if (rect.width < 3 || rect.height < 3 || rect.right <= 0 || rect.left >= innerWidth || rect.bottom <= 0)
+    if (rect.width < 3 || rect.height < 3) continue
+    const style = getComputedStyle(el)
+    if (style.clipPath === 'inset(50%)') continue
+    // Keep laid-out opacity/visibility transitions, including cards that
+    // become visible on scroll. Skip hidden nav duplicates and helper layers.
+    const hidden = !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    if (
+      hidden &&
+      (el.closest('nav,[role=navigation],[class*="sidemenu" i],[class*="scrollindicator" i]') ||
+        (rect.width >= innerWidth * 0.95 && rect.height >= innerHeight * 0.95 && !canvas && !image))
+    )
       continue
+    if (style.visibility !== 'visible' && !el.closest('main,section,article,[role=main]')) continue
     // Exclude screen-reader outlines and animated glyph wrappers. A child
     // link can have a large box even inside a one-pixel clipped ancestor.
     let skip = false
@@ -116,15 +180,30 @@ function measureElements() {
     }
     if (skip) continue
     const kind = canvas ? 'canvas' : image ? 'image' : link ? 'link' : 'text'
-    const sample = canvas ? '' : image ? el.alt : el.innerText || el.getAttribute('aria-label') || ''
-    const text = sample.replace(/\s+/g, ' ').trim().slice(0, 160)
+    // A hidden animated heading may lack innerText. Never use raw textContent
+    // on a mixed tree that also contains a script, form or hidden details.
+    const label = () => el.getAttribute('aria-label') || (el.querySelector(excluded) ? '' : el.textContent)
+    const sample = canvas
+      ? ''
+      : image
+        ? el.alt
+        : logo
+          ? 'Brand logo'
+          : split
+            ? label()
+            : el.innerText?.trim() || label()
+    let text = sample.replace(/\s+/g, ' ').trim().slice(0, 160)
+    if (el.firstElementChild) text = text.replace(/^(.{2,})\s+\1$/, '$1')
     if (!text && !canvas && !image) continue
-    const style = getComputedStyle(el)
-    if (+style.opacity < 0.05 || style.clipPath === 'inset(50%)') continue
-    grouped.add(el)
+    const selector = selectorFor(el)
+    if (!selector || document.querySelector(selector) !== el) continue
+    // A project card can be a link containing a title, description and
+    // images. Keep those children independently editable.
+    if (!link || !el.querySelector(headings)) grouped.add(el)
     elements.push({
       kind,
       tag: el.localName,
+      selector,
       text,
       section: sectionOf(el, rect),
       x: Math.round(rect.left + scrollX),
@@ -139,7 +218,23 @@ function measureElements() {
       font: font(style.fontFamily),
     })
   }
-  return elements
+  if (elements.length <= 100) return elements
+  // Keep the first few examples of each shape, including late contact links
+  // and sections after long runs of repeated gallery cards. Preserve DOM order.
+  const counts = new Map()
+  const order = elements.map((el, index) => {
+    const key = [el.section, el.kind, el.tag].join(':')
+    const rank = counts.get(key) || 0
+    counts.set(key, rank + 1)
+    return { index, rank }
+  })
+  const keep = new Set(
+    order
+      .sort((a, b) => a.rank - b.rank)
+      .slice(0, 100)
+      .map((item) => item.index),
+  )
+  return elements.filter((_, index) => keep.has(index))
 }
 
 function sourceHost({ quality, tour }) {
@@ -264,6 +359,11 @@ async function inspectArchive(archive) {
     const elements = await frame.evaluate(measureElements)
     if (stats.blank || !Array.isArray(elements) || !elements.length || elements.length > 100)
       throw Error(invalid)
+    for (const { selector, kind } of elements) {
+      if (kind === 'canvas' && selector === '') continue
+      if (typeof selector !== 'string' || selector.length > 512 || !selectorPattern.test(selector))
+        throw Error(invalid)
+    }
     const text = elements
       .filter((el) => el.y < viewport.height)
       .map((el) => el.text)
@@ -281,6 +381,12 @@ async function inspectArchive(archive) {
       )
     )
       throw Error(invalid)
+    if (/(^|\.)bombaydreamer\.com$/i.test(host)) {
+      const recover = await frame.evaluateHandle(bombayVisuals, bombayAssets(await archive.snapshot()))
+      await recover.evaluate((update) => update(null))
+      await recover.dispose()
+      await page.waitForTimeout(800)
+    }
     const png = await page.screenshot({ timeout: 5000 })
     const jpeg = await page.evaluate(thumbnail, png.toString('base64'))
     if (!jpeg || failed) throw Error(invalid)

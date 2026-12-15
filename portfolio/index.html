@@ -22,7 +22,7 @@
       <aside>
         <nav aria-label="Portfolio editor">
           <button data-tab="start" aria-pressed="true">Start</button>
-          <button data-tab="content" aria-pressed="false">Content</button>
+          <button data-tab="content" aria-pressed="false">Edit portfolio</button>
           <button data-tab="style" aria-pressed="false">Design</button>
         </nav>
         <div class="scroll">
@@ -82,8 +82,9 @@
                 <button id="create" class="primary" type="submit" disabled>Match with AI</button>
                 <p class="hint" id="provider"></p>
                 <p class="hint" id="privacy">
-                  The file stays in your browser. We process text and answers temporarily. Drafts are saved on
-                  this device. Publishing stores your approved details and images on the server.
+                  The résumé file stays in your browser. Drafts save on this device. We keep the verified
+                  build for editing. Its scripts run in a separate frame with your display text and images.
+                  Publishing saves those details and edits on the server.
                 </p>
               </div>
               <div id="interview" hidden>
@@ -102,8 +103,11 @@
               <div id="complete" hidden>
                 <h2>Your portfolio is ready</h2>
                 <p id="summary"></p>
+                <button type="button" class="primary" id="editPortfolio">Edit portfolio</button>
                 <button type="button" id="compare" hidden>Show original clone</button>
-                <p>Click text or images in the preview to edit. Review your details before publishing.</p>
+                <p id="editingTip">
+                  Click text or images in the preview to edit. Review your details before publishing.
+                </p>
                 <button type="button" class="primary" id="reviewSite">Review and publish</button>
               </div>
               <button id="reset" type="button" class="quiet" hidden>Change design</button>
@@ -113,6 +117,27 @@
           <div id="content" hidden>
             <h2>Portfolio details</h2>
             <p id="questions"></p>
+            <div id="elementEditor" hidden>
+              <strong>On the original page</strong>
+              <p>Click text or an image in the preview, or choose it below.</p>
+              <select id="element" aria-label="Page element"></select>
+              <label id="imageChoice" hidden
+                >Image to show
+                <select id="imageField">
+                  <option value="">Default</option>
+                  <option value="portrait">My portrait</option>
+                  <option value="photo1">First project photo</option>
+                  <option value="photo2">Second project photo</option>
+                  <option value="hide">Hide this image</option>
+                </select>
+              </label>
+              <div id="customCopy" hidden>
+                <label for="replacement">Edit this text</label>
+                <textarea id="replacement" maxlength="2000" rows="3"></textarea>
+                <button type="button" id="revertCopy" class="quiet">Reset this text</button>
+              </div>
+              <p class="hint" id="binding"></p>
+            </div>
             <form id="profile" autocomplete="off"></form>
           </div>
           <div id="style" hidden>
@@ -175,6 +200,7 @@
       <section aria-label="Live preview">
         <div class="toolbar">
           <b id="previewLabel">Live preview</b>
+          <button id="pick" aria-pressed="false" hidden>Click to edit</button>
           <a id="live" href="#" target="_blank" rel="noopener" hidden>View site ↗</a>
           <button id="desktop" aria-pressed="true">Full width</button>
           <button id="phone" aria-pressed="false">Phone</button>
@@ -188,6 +214,7 @@
             </div>
           </div>
           <img id="clonePreview" alt="Verified clone before personalization" hidden />
+          <div id="cloneView" hidden></div>
           <iframe
             title="Your portfolio"
             srcdoc="<!doctype html><html lang=en><head><meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'&quot;></head><body></body></html>"
