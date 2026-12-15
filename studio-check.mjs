@@ -18,7 +18,7 @@ async function storage(config) {
     const probe = await mkdtemp(join(folder, '.check-'))
     try {
       if (!part) {
-        const studio = createStudio({ ...config, directory: probe })
+        const studio = createStudio({ ...config, directory: probe, curatedOnly: true, capturedOnly: true })
         try {
           if (!studio.ready()) throw Error('Studio failed its database check.')
           stage = 'editor assets'
@@ -83,12 +83,15 @@ let stage = 'configuration'
 try {
   const config = hostedConfig()
   const provider = studioProvider(true)
-  if (!provider.id) throw Error('Set OPENAI_API_KEY or NORMIE_OLLAMA_MODEL on the service.')
   if (provider.id === 'openai' && !process.env.OPENAI_API_KEY?.trim().startsWith('sk-'))
     throw Error('Check the OpenAI key format in the service environment.')
   if (provider.id === 'ollama' && !/^[\w.-]+(?::[\w.-]+)?$/.test(provider.ollamaModel))
     throw Error('Check the local model name.')
-  console.log('AI provider configured. No model request made.')
+  console.log(
+    provider.id === 'openai'
+      ? 'OpenAI configured for optional extraction.'
+      : 'Manual editing enabled without OpenAI.',
+  )
   stage = 'storage'
   await storage(config)
   console.log('SQLite and upload directories are writable.')
@@ -97,7 +100,7 @@ try {
     stage = 'capture runtime'
     await verifyRuntime()
     console.log('Production build rendered in Chromium.')
-  } else console.warn('Templates only. NORMIE_SITES_DOMAIN is unset. Skipping capture checks.')
+  } else console.warn('Set NORMIE_SITES_DOMAIN to enable captured portfolios. Skipping capture checks.')
   console.log('Studio checks passed. Verify HTTPS routing and model access separately.')
 } catch (error) {
   const reason =

@@ -40,6 +40,7 @@ function history(){
 }
 const studio=createStudio({
  curatedOnly:true,
+ capturedOnly:true,
  origin,directory:path.resolve('work',port===4177?'studio':'studio-qa'),
  resolveArchive:file=>path.join(rootFor(file),'downloads',file),
 })

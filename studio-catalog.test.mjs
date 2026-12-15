@@ -15,7 +15,7 @@ const source = 'https://folio.example/'
 const title = 'Moving type'
 const plan = { bindings: { e1: 'name', e2: 'headline', e5: 'section' }, omit: ['e4'] }
 
-async function setup(t, hosted = false) {
+async function setup(t, hosted = false, overrides = {}) {
   const work = join(import.meta.dirname, 'work')
   await mkdir(work, { recursive: true })
   const directory = await mkdtemp(join(work, 'catalog-'))
@@ -82,6 +82,7 @@ async function setup(t, hosted = false) {
           edits: { e1: 'Wrong name', e4: 'Wrong employer' },
         }
       },
+      ...overrides,
     })
   }
   restart()
@@ -121,6 +122,61 @@ async function finish(api, action, body, state) {
   assert.equal(job.state, state, job.message)
   return job
 }
+
+test('captured templates keep the original runtime and remain editable when optional extraction fails', async (t) => {
+  const requests = []
+  const { client, count, local } = await setup(t, false, {
+    curatedOnly: true,
+    capturedOnly: true,
+    async extractor(text) {
+      requests.push(text)
+      if (requests.length === 1) throw Object.assign(Error('Extraction unavailable'), { status: 503 })
+      return { name: 'Kai Moss', headline: 'Designer' }
+    },
+  })
+  const api = client()
+  await api('me')
+  await api('prepare', { requestId: randomUUID(), template: 10 }, 400)
+  await finish(api, 'prepare', { url: source, libraryName: title }, 'template')
+  const [draft] = (await api('templates')).items
+  await api('template-edit', { ...draft, plan, published: true })
+  const browser = await launchBrowser()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
+  page.setDefaultTimeout(12000)
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  await page.goto(local + '/studio?templates=1')
+  await page.getByRole('button', { name: 'Preview ' + title }).click()
+  assert.equal(await page.locator('#galleryList button').count(), 1)
+  await page.click('#useDesign')
+  const name = page.locator('#textFields [name=name]')
+  await name.fill('Mika West')
+  const frame = page.frameLocator('#cloneView iframe')
+  await frame.getByText('Mika West', { exact: true }).waitFor()
+  assert.equal(await frame.locator('body').getAttribute('data-motion'), 'loaded')
+  assert.equal(await frame.locator('p').textContent(), 'Old biography')
+  assert.match(await page.locator('#cost').textContent(), /9 of 10/)
+  assert.deepEqual(requests, [])
+  await page.click('#extractPanel summary')
+  const resume = 'Kai Moss\nDesigner'
+  await page.fill('#resumeText', resume)
+  await page.click('#extractText')
+  await page.locator('#extractNote').filter({ hasText: 'Extraction unavailable' }).waitFor()
+  await name.fill('Remy West')
+  await frame.getByText('Remy West', { exact: true }).waitFor()
+  await page.click('#extractText')
+  await page.waitForSelector('#applyText')
+  assert.equal(await name.inputValue(), 'Remy West')
+  await page.click('#applyText')
+  await frame.getByText('Kai Moss', { exact: true }).waitFor()
+  await page.click('#undo')
+  await frame.getByText('Remy West', { exact: true }).waitFor()
+  assert.deepEqual(requests, [resume, resume])
+  assert.match(await page.locator('#cost').textContent(), /9 of 10/)
+  assert.deepEqual(count, { captures: 1, normalizations: 0, matches: 0 })
+  assert.deepEqual(errors, [])
+})
 
 test('curation is account restricted, survives restart and never shares an applicant or spends a curator credit', async (t) => {
   const { client, restart, count } = await setup(t, true)

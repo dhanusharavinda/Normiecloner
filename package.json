@@ -22,6 +22,7 @@
     "test": "node --test *.test.mjs",
     "test:load": "node load-studio.mjs",
     "studio": "node studio-server.mjs",
+    "templates:install": "node install-templates.mjs",
     "studio:check": "node studio-check.mjs",
     "setup": "node setup.mjs"
   },

@@ -356,7 +356,7 @@ function prepare({ text, elements = [], questions = [], answers = [], final = fa
   return { input, lines, slots, plan }
 }
 
-function extractFields(selections, lines, selected = new Map()) {
+export function extractFields(selections, lines, selected = new Map()) {
   const fields = {}
   for (const { field, lines: ids, quote } of selections) {
     if (!fieldNames.includes(field) || fields[field] || !Array.isArray(ids) || !ids.length) continue
@@ -716,7 +716,7 @@ function parseMapping(text) {
   throw failure(502, 'AI returned an unreadable match. Please retry.')
 }
 
-async function openAI(input, key, task) {
+export async function openAI(input, key, task) {
   const model = process.env.OPENAI_MODEL?.trim() || 'gpt-6-luna'
   const response = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',

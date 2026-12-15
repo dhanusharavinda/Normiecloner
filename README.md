@@ -21,22 +21,25 @@ npm.cmd start
 
 ## Portfolio studio
 
+For a fresh checkout, run `npm.cmd run templates:install` once after setup to populate the three cards. The public repository contains the installer and text assignments. Captured ZIPs and the local library stay on the machine that runs Normie.
+
 Open [Templates](http://127.0.0.1:4177/studio?templates=1) for a portfolio. For a website capture, use [Build ZIP](http://127.0.0.1:4177/start) on the desktop. Each path works independently. A captured URL cannot be used directly for a new portfolio.
 
-1. Preview a design and select **Use template**. **Afterglow** pairs glowing particles with a showreel. **Imprint** places a halftone portrait between large headlines. **Inkwell** features interactive ink and two case studies. They are hand-built adaptations with fictional examples and their own animation code.
-2. Try a portrait and project images in the preview. Choose **Edit the sample manually** to start without AI. For AI matching, upload a text-based PDF, DOCX or TXT résumé (up to 5 MB). Review the extracted text and trim it to 9,000 characters and 160 lines if needed. Scanned documents need a text version.
-3. AI receives a short design brief and résumé evidence. Images stay out of the model request. The three designs have predefined fields. AI can ask up to two questions at a time about missing information. Answer directly or skip optional questions. A name and headline are required. Studio can apply valid answers without another model request.
-4. Choose **Edit portfolio** to update text, links and media. Check **Full width** and **Phone**. Change the design without a new match under **Design**. Replace all fictional details before sharing.
-5. **Download ZIP** exports a static portfolio with embedded photos and an optional video file. Extract it and open `index.html`. **Publish** creates a link on this installation. Publishing on localhost is for local testing. Later edits stay in the draft until you publish again.
+1. Open a card for **Animaticss**, **Patrick Tischendorf** or **Vandana**. The gallery shows a screenshot of the original. The interactive preview runs the verified capture with sample text.
+2. Choose **Edit text · 1 credit**. Type directly into the fields or click a mapped phrase in the preview. Use **More page text** to find other labels. The same field can control several animated or mobile copies.
+3. Optionally expand **Fill from résumé**. Choose a text-based PDF, DOCX or TXT file up to 5 MB or paste the text. Review it before clicking **Extract details**. Select the values to apply and use Undo to reverse the edit. The form works with no AI provider.
+4. Switch to **Interact** to use site controls. Check the phone preview, original artwork, links, animations and remaining copy before sharing. Text baked into images and some animated scenes can still show the original branding.
+5. **Download ZIP** exports a static site with the captured scripts, media and text overrides. Serve the extracted folder at the root of an isolated HTTP origin. Opening the HTML file directly can break modules and WebGL assets. **Publish** updates the link on this installation. Localhost links work on this machine while Normie runs.
 
 ### Creating reusable templates
 
-For future designs, open the [curator library](http://127.0.0.1:4177/studio?manage=1) and choose **Import URL**. Hosted Studio limits this action to the [configured curator](deploy/README.md#template-curator). Use `/studio?manage=1` on the correct host. Each installation has its own library.
+Run `npm run templates:install` from the repository after setup. It takes the latest matching Normie ZIP for each of the three sources in `downloads/` and checks the live page structure using Normie's offline reader. Missing builds are captured with Normie. Use `npm run templates:install -- --recapture` to capture all three again. The installer stores the approved text positions and sample values in `work/studio/studio.sqlite`, with private archives in `work/studio/playback/`. The original downloads stay intact. The three entries are replaced together after validation. If the source structure changes, review the assignments in `real-template-maps.mjs` before installing.
 
-1. Enter a public portfolio URL you can reuse and give it a name. **Capture and map with AI** verifies the interactive page and sends the model short text excerpts and layout details. One model request creates a draft without using a résumé or a portfolio credit. Provider usage applies.
-2. Click a phrase or image in the live sample to find its assignment. Use **Linked**, **Cleared** and **Original** to review each group. Correct the mapping, keep the original content or clear text. Check the original artwork, links, branding and any content the model missed. A draft can be reopened in **Drafts**.
-3. **List template** makes the design selectable. The gallery cover shows the original capture. The interactive preview shows fictional sample details. Selecting the template reuses the saved ZIP and field assignments. Each applicant's résumé match creates their own editable portfolio and costs one credit on completion.
-4. **Save changes** updates future selections. **Unlist** returns a template to drafts. **Delete template** removes the library entry. Existing generated portfolios keep their own field assignments and access to their capture.
+For future designs, open the [curator library](http://127.0.0.1:4177/studio?manage=1) and choose **Import URL**. Hosted Studio limits this action to the [configured curator](deploy/README.md#template-curator). Each installation has its own library.
+
+1. Enter a reusable portfolio URL and name, then click **Capture with Normie**. The result is a private draft. This step uses no AI or portfolio credits.
+2. Assign fields in the preview. Use **Linked**, **Cleared** and **Original** to review them. Only text fields can be assigned.
+3. **List template** shares this saved capture with applicants. **Unlist** returns a curator import to drafts. Existing projects keep their own field assignments.
 
 Imports preserve the captured frontend. Missing assets, custom canvas lettering and text baked into imagery can still need manual work. Only list templates whose retained content is suitable for reuse.
 
@@ -46,9 +49,9 @@ On the desktop, choose **Templates → Saved builds** in Studio or open [Downloa
 
 On this device, Studio saves design and portfolio drafts separately in the browser, keyed by owner and the contents of the ZIP. Two captures of one site can have different edits. Use the same browser profile to reopen them. Existing matched portfolios can still be edited and republished.
 
-Matching considers the source wording, nearby headings, controls, and project cards. The model can adapt phrasing to the design using résumé evidence. Select an edited text layer and expand **Original text** to compare. Check facts and links before publishing. Identical alternate layouts can share a field. Studio matches up to two projects. When it recognises a project list, it hides unused sibling content in **Layers** under **Removed**. Check any remaining artwork and sections yourself.
+### Editing layers in saved builds and older projects
 
-### Editing layers
+New captured templates use the text form. The full layer inspector remains available for saved interactive builds and older projects.
 
 - **Remove** takes a layer and its children out of the layout. Use **Layers** then **Removed** to restore them. The eye button toggles the same setting. Removal is reversible and does not erase original assets or private details from the saved project. Clear information you do not want to share before publishing.
 - Drag a layer within its group or use the up and down arrows. **+ Add** inserts a heading, text, link, section, image or video after the selected layer. A clone can have up to 40 added blocks. The navigator shows up to 750 layers at once and prioritizes selected and edited items.
@@ -59,9 +62,7 @@ Matching considers the source wording, nearby headings, controls, and project ca
 - Replace videos with a still image or a browser-compatible MP4 or WebM up to 20 MiB. Choose controls, looping, mute and autoplay. Each owner can store up to 16 uploads totalling 80 MiB. Unpublished uploads expire after seven days without use. The media player supports seeking.
 - Use Ctrl or Command with Z to undo and Shift with that combination to redo. While inspecting, Escape returns to Layers, Alt+Up selects the parent and Delete removes the selection. Shortcuts leave typing controls alone.
 
-Built-in designs offer a separate **Template layers** selector. Hide and restore sections, cards and individual parts, change styles, replace photos and reorder sections. Each design has two project slots and an optional **Showreel** (MP4 or WebM, up to 20 MiB). Afterglow uses the project images as a moving placeholder until you add video. Arbitrary new blocks are available in the clone inspector.
-
-Imported designs and older interactive portfolios use the verified capture itself. The editor and visitor page both load its saved HTML, styles, assets and scripts in a sandboxed frame on a separate origin. The editor applies changes to elements in that running page, preserving animation and interaction state. The profile button opens the full set of portfolio details, including fields without a suitable place in the original. Forms and external navigation are restricted. The manual start and portfolio ZIP export are specific to the three built-in designs.
+Older hand-built portfolios retain their template controls, media and export options. Captured portfolios use the verified HTML, scripts, styles and media on a separate origin. The editor sends text changes to that running page. Forms and external navigation are restricted.
 
 For Elementor pages, Normie retains observed WordPress runtime scripts from compatible static mirrors even when styles are inlined. Older ZIPs missing those scripts can recover vertical scroll effects from saved Elementor settings in the isolated preview. The original ZIP and its historical verification report stay unchanged. Rebuild for a downloadable copy with the captured runtime.
 
@@ -69,17 +70,13 @@ The page analyzer records up to 100 elements and sends a representative subset t
 
 ### AI and privacy
 
-On Windows, double-click **Connect OpenAI.cmd** and paste a project API key into the masked dialog. Choose **Verify and save**, then refresh Studio. The dialog checks model access with OpenAI. Matching also requires permission to create Responses. The local server reads the key from `%LOCALAPPDATA%\Normie\openai.dpapi`, encrypted for your Windows account. Other programs running as the same Windows user can also decrypt it. Run the dialog again to replace the saved key. Delete that file to disconnect the desktop key. Revoke a compromised key in OpenAI.
+On Windows, double-click **Connect OpenAI.cmd** and paste a project API key into the masked dialog. Choose **Verify and save**, then refresh Studio. The dialog checks model access with OpenAI. Résumé extraction also requires permission to create Responses. The local server reads the key from `%LOCALAPPDATA%\Normie\openai.dpapi`, encrypted for your Windows account. Other programs running as the same Windows user can also decrypt it. Run the dialog again to replace the saved key. Delete that file to disconnect the desktop key. Revoke a compromised key in OpenAI.
 
-On the VPS, configure `OPENAI_API_KEY` in the server's own secret environment. A server key takes precedence over the desktop key. Hosted mode never reads desktop credentials. The default model is `gpt-6-luna`. Optional `OPENAI_MODEL` selects another compatible structured-output model. Only set `NORMIE_OLLAMA_MODEL` if you want to run an installed model locally when no OpenAI key is configured. Normie never installs a model or changes providers after a failed request.
-
-The browser reads the résumé file. The server processes extracted text, design labels and answers in memory. OpenAI mode sends these to OpenAI with `store: false`, subject to [API data controls](https://developers.openai.com/api/docs/guides/your-data). Inactive interviews expire after about 20 minutes. The browser saves the draft locally. Captured scripts run inside the separate frame with access to displayed fields and images during editing and after publication. Only include information intended for public display.
+On the VPS, configure `OPENAI_API_KEY` in the server's own secret environment. A server key takes precedence over the desktop key. Hosted mode never reads desktop credentials. The default model is `gpt-6-luna`. Optional `OPENAI_MODEL` selects another compatible structured-output model. The browser reads your résumé file locally. Only the optional extraction request sends résumé text to the server and selected lines to OpenAI with `store: false`, subject to [API data controls](https://developers.openai.com/api/docs/guides/your-data). The model selects existing text. It never receives the captured site, its images or its field positions. The browser saves the draft locally. The scripts in the captured page can see the displayed data. Use information intended for public display.
 
 The server saves account and credit records, clone selectors and field mappings, and published fields, edits and images in SQLite. It retains verified ZIPs under `playback/` in the data directory. Unpublished mappings expire after 90 days without editor activity, tracked daily. Unreferenced archives become eligible for hourly cleanup after 24 hours. Published builds remain available until unpublished or replaced. Clearing local browser cookies loses ownership of local links.
 
-If a connection drops during matching, the same tab checks the original job before starting another request. Reload promptly. Completed results stay available for about three minutes on the running server. The tab keeps a temporary reference to the job without saving the résumé or interview answers. Reopening an unfinished interview may require a new upload.
-
-Each owner has 10 credits per UTC calendar month. A new manual draft or completed AI draft costs one credit, including follow-up answers. Previews, failed matches, edits, exports and publishing cost no credits. The local ZIP builder remains a separate single-user tool.
+Each owner has 10 credits per UTC calendar month. Opening a new draft costs one credit. Each draft includes one successful optional résumé extraction. Failures leave the form editable and do not consume the extraction. Previews, edits, exports and publishing cost no additional credits.
 
 ### Self-hosted portfolios
 
@@ -90,12 +87,12 @@ Use one non-root Node process with a persistent data directory, Chromium sandbox
 | Variable | Purpose |
 | --- | --- |
 | `NORMIE_STUDIO_ORIGIN` | Required HTTPS editor origin, for example `https://builder.example.org` |
-| `NORMIE_SITES_DOMAIN` | Required for hosted interactive clones. Use a separate domain such as `example-sites.org` with wildcard DNS and TLS for portfolio and `play-*` hosts. Templates can use the editor origin under `/p/name` without it. |
+| `NORMIE_SITES_DOMAIN` | Required for hosted interactive clones. Use a separate domain such as `example-sites.org` with wildcard DNS and TLS for portfolio and `play-*` hosts. Older static projects can use the editor origin under `/p/name` without it. |
 | `NORMIE_DATA_DIR` | Writable persistent directory. Defaults to `work/hosted-studio`. Use SQLite backups. |
 | `NORMIE_STUDIO_PORT` | Loopback port, default 4179 |
 | `NORMIE_CAPTURE_WORKERS` | Concurrent browser limit from 1 to 4, default 1. Start small and measure memory on your server. |
 | `NORMIE_TEMPLATE_OWNER` | Account ID allowed to import and manage shared designs on a hosted installation. Leave empty to disable hosted curation. |
-| `OPENAI_API_KEY` | Server-side key for résumé matching. Keep it outside the checkout. |
+| `OPENAI_API_KEY` | Optional server-side key for résumé extraction. Keep it outside the checkout. |
 
 Proxy the editor and wildcard hostnames to the studio listener only. Preserve the requested Host, overwrite X-Real-IP with the actual client IP and allow requests up to 1.5 MB. Allow 20 MiB on the video upload route `/studio/api/video`. Keep the local ZIP server on port 4177 private. Isolate the browser process from internal services at the network layer. Hosted accounts use usernames and passwords with no recovery flow. Each account owns one site. Changing its address or unpublishing releases the previous address. The in-memory queue expires on restart. Public URL captures can be reused for ten minutes. Identical archives share disk space. Back up the `playback/` and `videos/` directories alongside SQLite.
 

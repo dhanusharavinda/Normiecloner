@@ -1,14 +1,16 @@
 // Serialized into the isolated, offline page before its original scripts.
 // No Studio session, raw résumé, API key or editor document enters this realm.
-export function installClone(parentOrigin, visuals, assets, installInspector) {
+export function installClone(parentOrigin, visuals, assets, installInspector, standalone) {
   const updateVisuals = visuals?.(assets)
-  const notify = (kind, id, field) => parent.postMessage({ normie: kind, id, field }, parentOrigin)
+  const notify = (kind, id, field) => {
+    if (!standalone) parent.postMessage({ normie: kind, id, field }, parentOrigin)
+  }
   const normalized = (value) =>
     String(value || '')
       .replace(/\s+/g, ' ')
       .trim()
       .toLowerCase()
-  let contents,
+  let contents = standalone,
     editing = false,
     pending,
     announced = false,
@@ -42,6 +44,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     'data-original',
   ]
   const customized = new WeakSet()
+  const destinations = new WeakMap()
   function restore(node) {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
@@ -74,7 +77,10 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     }
   }
   const refit = () => {
-    if (letterRows.size) schedule()
+    if (letterRows.size || contents?.slots?.some((s) => s.textOnly)) {
+      measurements = new WeakMap()
+      schedule()
+    }
   }
   window.addEventListener('resize', refit)
   document.fonts?.addEventListener('loadingdone', refit)
@@ -295,6 +301,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       let el = document.querySelector(selector)
       const key = normalized(text)
       if (
+        !slot.textOnly &&
         key &&
         slot.kind !== 'image' &&
         tag !== 'svg' &&
@@ -313,7 +320,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       }
       if (!el || el.localName !== tag) continue
       nodes.set(id, el)
-      el.dataset.normieId = id
+      if (!standalone) el.dataset.normieId = id
     }
   }
   function showImage(el, field, f, override) {
@@ -395,6 +402,303 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     if (el.alt !== (alt || '')) el.alt = alt || ''
     for (const node of sources) imageObserver.observe(node, { attributeFilter: ['src', ...lazyAttrs] })
   }
+  // A curated capture keeps the site's own animation controllers and wrappers.
+  // Change their text nodes only, including the hidden copies that reappear
+  // on hover, viewport changes and project transitions.
+  function fillGlyphs(cells, value) {
+    const glyphs = Array.from(value)
+    let offset = 0
+    cells.forEach((cell, i) => {
+      const end = Math.ceil(((i + 1) * glyphs.length) / cells.length)
+      const next = glyphs.slice(offset, end).join('').replaceAll(' ', '\u00a0')
+      if (cell.firstChild?.nodeType === Node.TEXT_NODE) {
+        const t = cell.firstChild
+        if (!originals.has(t)) originals.set(t, t.data)
+        if (t.data !== next) t.data = next
+      } else if (next && !cell.firstChild) cell.append(document.createTextNode(next))
+      offset = end
+    })
+  }
+  function distribute(value, count) {
+    const words = value.trim().split(/\s+/)
+    const parts = []
+    for (let i = 0; i < count; i++) {
+      const left = count - i
+      const length = Math.max(1, Math.ceil(words.length / left))
+      // Keep the italic ampersand attached to the following words.
+      let take = length
+      if (left > 1 && take > 1 && words[take - 1] === '&') take--
+      parts.push(words.splice(0, take).join(' '))
+    }
+    return parts
+  }
+  let measurements = new WeakMap()
+  function fitText(rows, selector, value) {
+    const first = rows[0]
+    if (!first || measurements.get(first) === value) return
+    for (const row of rows) row.style.removeProperty('font-size')
+    let scale = 1
+    const sizes = []
+    for (const row of rows) {
+      const box = row.getBoundingClientRect()
+      if (!box.width) return
+      const center = box.x + box.width / 2
+      const limit =
+        selector === '.magnetic-letter'
+          ? Math.min(box.width, 2 * Math.min(center, innerWidth - center))
+          : Math.min(box.width, innerWidth - 2 * Math.max(0, box.x))
+      const width = Array.from(row.querySelectorAll(selector)).reduce(
+        (sum, cell) => sum + Math.max(cell.offsetWidth, cell.scrollWidth),
+        0,
+      )
+      if (width > limit && limit > 0) scale = Math.min(scale, (limit * 0.945) / width)
+      sizes.push(parseFloat(getComputedStyle(row).fontSize))
+    }
+    if (scale < 1)
+      rows.forEach((row, i) => {
+        row.style.fontSize = sizes[i] * scale + 'px'
+      })
+    measurements.set(first, value)
+  }
+  function fillLines(rows, selector, value) {
+    const parts = distribute(value, rows.length)
+    rows.forEach((row, i) => {
+      const cells = row.querySelectorAll(selector)
+      if (cells.length) fillGlyphs(cells, parts[i])
+      else write(row, parts[i])
+    })
+    if (selector === '.magnetic-letter' || selector === '.rl') fitText(rows, selector, value)
+  }
+  function roll(row, value) {
+    const glyphs = row.querySelectorAll('.roll .ch')
+    if (!glyphs.length) return write(row, value)
+    write(row.querySelector('.sr-only'), value)
+    fillGlyphs(glyphs, value)
+  }
+
+  function paintText(node, value) {
+    if (node.hasAttribute('aria-label')) node.setAttribute('aria-label', value)
+    if (node.hasAttribute('data-work-title')) node.setAttribute('data-work-title', value)
+    if (node.matches('.name-stack')) {
+      const rows = node.querySelectorAll('[data-roll]')
+      const words = value.split(/\s+/)
+      rows.forEach((row, i) => roll(row, i ? words.slice(1).join(' ') : words[0]))
+    } else if (node.matches('[data-roll]')) roll(node, value)
+    else if (node.matches('#role') && node.querySelector('.role-layer')) {
+      for (const layer of node.querySelectorAll('.role-layer'))
+        fillLines(layer.querySelectorAll('.ln'), '.rl', value)
+    } else if (node.matches('#wTitle') && node.querySelector('.wd')) {
+      fillLines(node.querySelectorAll('.wd'), '.ch', value)
+    } else if (node.matches('#wMeta') && node.firstElementChild) {
+      write(node.firstElementChild, value)
+    } else if (node.matches('#aboutTitle') && node.querySelector('.l2')) {
+      const last = value.lastIndexOf(' ')
+      write(node.querySelector('.l1'), value.slice(0, Math.max(0, last)))
+      write(node.querySelector('.l2'), value.slice(last + 1))
+    } else if (node.matches('.magnetic-line') || node.querySelector(':scope > .magnetic-line')) {
+      const rows = node.matches('.magnetic-line') ? [node] : node.querySelectorAll(':scope > .magnetic-line')
+      fillLines(rows, '.magnetic-letter', value)
+    } else if (node.querySelector(':scope > .b-header__email-char')) {
+      fillGlyphs(node.querySelectorAll('.b-header__email-char'), value)
+    } else if (node.matches('.c-hero__title,.c-hero__subtitle') && node.querySelector('.c-hero__char')) {
+      fillLines(node.querySelectorAll(':scope > div'), '.c-hero__char', value)
+    } else if (node.matches('.c-story__line') && node.querySelector('.c-story__old')) {
+      // The old spaces occupy full character cells with fixed widths.
+      fillGlyphs(node.querySelectorAll('.c-story__old,.c-story__space'), value)
+      fillGlyphs(node.querySelectorAll('.c-story__char-inner,.c-story__space'), value)
+    } else if (node.matches('.b-footer__wrapper-label') && node.querySelector('.b-footer__char')) {
+      const parts = value.match(/^([^@]+)(@.+)(\.[^.]+)$/)
+      if (!parts) return write(node, value)
+      node.querySelectorAll('.b-footer__label').forEach((row, i) => {
+        const part = parts[i + 1] || ''
+        row.setAttribute('aria-label', part)
+        fillGlyphs(row.querySelectorAll('.b-footer__char'), part)
+      })
+    } else if (node.matches('.statement') && node.querySelector('.w')) {
+      fillLines(node.querySelectorAll('.w'), '.ch', value)
+    } else if (node.querySelector(':scope > .sr-only') && node.firstChild?.nodeType === Node.TEXT_NODE) {
+      const text = node.firstChild
+      if (!originals.has(text)) originals.set(text, text.data)
+      if (text.data !== value) text.data = value
+    } else if (node.querySelector('br') && value.includes('\n')) {
+      const parts = value.split(/\n+/)
+      const runs = [...node.childNodes].filter((t) => t.nodeType === Node.TEXT_NODE)
+      runs.forEach((text, i) => {
+        if (!originals.has(text)) originals.set(text, text.data)
+        const part = parts[i] || ''
+        if (text.data !== part) text.data = part
+      })
+    } else write(node, value)
+  }
+
+  // The glass letters are a mesh built once from two hidden text nodes.
+  // Subscribe to the captured scene module as it loads, so the same renderer
+  // can rebuild its own lettering when the visitor edits either name.
+  let glass,
+    glassTimer,
+    glassText,
+    glassModule,
+    threeLoaded = false
+  document.addEventListener(
+    'load',
+    (event) => {
+      const chunks = window.webpackChunkanimaticss
+      if (!Array.isArray(chunks) || event.target?.localName !== 'script' || glass) return
+      if (/\/b-webgl\.[a-z0-9]+\.js(?:\?|$)/i.test(event.target.src)) {
+        const modules = Object.keys(chunks.at(-1)?.[1] || {})
+        if (modules.length === 1) glassModule = modules[0]
+      } else if (/\/three\.[a-z0-9]+\.js(?:\?|$)/i.test(event.target.src)) threeLoaded = true
+      else return
+      if (!threeLoaded || !glassModule) return
+      chunks.push([
+        ['normie-text'],
+        {},
+        (load) => {
+          let proto
+          try {
+            proto = load(glassModule)?.default?.prototype
+          } catch {
+            return
+          }
+          if (typeof proto?.createWords !== 'function' || typeof proto.rebuildWords !== 'function') return
+          const create = proto.createWords
+          proto.createWords = function (...args) {
+            proto.createWords = create
+            glass = this
+            schedule()
+            this.createWords = function (...params) {
+              const words = glassWords()
+              if (!words) return create.apply(this, params)
+              // Limit the mesh to glyphs supported by this particular font. Keep
+              // the complete Unicode name in the page for layout and accessibility.
+              const current = words.map(([el]) => el.firstChild?.data)
+              try {
+                words.forEach(([el, text], i) => {
+                  if (current[i] != null) el.firstChild.data = text
+                })
+                return create.apply(this, params)
+              } finally {
+                words.forEach(([el], i) => {
+                  if (current[i] != null) el.firstChild.data = current[i]
+                })
+              }
+            }
+            return this.createWords(...args)
+          }
+        },
+      ])
+    },
+    true,
+  )
+  function glassWords() {
+    const glyphs = glass?.wordFont?.data?.glyphs
+    if (!glyphs || !glass.scene || !contents?.slots.some((slot) => slot.textOnly)) return
+    const nodes = [...document.querySelectorAll('.c-hero__text-1,.c-hero__text-2')]
+    if (!nodes.length) return
+    return nodes.map((el) => [
+      el,
+      [...el.textContent.toUpperCase().normalize('NFKD')]
+        .filter((c) => glyphs[c]?.o && !/\s/u.test(c))
+        .slice(0, 20)
+        .join(''),
+    ])
+  }
+  function refreshGlass() {
+    const words = glassWords()
+    if (!words) return
+    const text = JSON.stringify(words.map(([, text]) => text))
+    if (text === glassText) return
+    glassText = text
+    clearTimeout(glassTimer)
+    glassTimer = setTimeout(() => {
+      if (glass.scene && glass.wordFont) glass.rebuildWords()
+    }, 160)
+  }
+
+  function applyTextSlots(slots, fields, edits) {
+    const name = fields.name || ''
+    const [first, ...rest] = name.split(/\s+/)
+    const last = rest.join(' ')
+    const formats = {
+      firstName: first,
+      lastName: last,
+      copyright: '© ' + name,
+      greeting: 'Hi, I’m ' + first + '.',
+      logo: '</' + name.toLowerCase().replace(/\s/g, '') + '>',
+      profileName: name.toLowerCase() + '.',
+      intro: 'Hi, I’m ' + first + '!\n\n' + (fields.bio || ''),
+      displayURL: (fields.profile || '').replace(/^https?:\/\//i, ''),
+    }
+    if (standalone && name) {
+      const title = [name, fields.headline].filter(Boolean).join(' | ')
+      if (document.title !== title) document.title = title
+    }
+    const active = Number(document.getElementById('wNum')?.textContent) || 1
+    const deferred = []
+    function apply(slot, el) {
+      let key = slot.field
+      let value = Object.hasOwn(edits, slot.id)
+        ? edits[slot.id]
+        : slot.omit
+          ? ''
+          : fields[key] && Object.hasOwn(formats, slot.format)
+            ? formats[slot.format]
+            : fields[key]
+      if (active > 1 && el.matches('#wTitle,#wMeta,#wLine,#wLive,#wFrame,#wCta')) {
+        const card = document.querySelectorAll('.w-card')[active - 1]
+        const title = document.querySelectorAll('#wIndex li button span')[active - 1]
+        if (el.matches('#wTitle,#wLive')) value = title?.textContent
+        if (el.id === 'wMeta') value = card?.querySelector('.w-role')?.textContent
+        if (el.id === 'wLine') value = card?.querySelector('.w-desc')?.textContent
+        if (key === 'link1') key = 'link' + active
+        if (active === 2 && el.matches('#wTitle,#wLive')) value = fields.title2
+        if (active === 2 && el.id === 'wLine') value = fields.body2
+      }
+      if (!key && (el.matches('a[href^="tel:"],a[href^="mailto:"]') || destinations.has(el))) key = 'email'
+      const contact = ['profile', 'email'].includes(key) || /^link\d+$/.test(key)
+      if (el.localName === 'a' && contact) {
+        const destination = fields[key]
+        const href = !destination
+          ? ''
+          : key === 'email'
+            ? 'mailto:' + encodeURIComponent(destination).replace('%40', '@')
+            : /^https?:\/\//i.test(destination)
+              ? destination
+              : ''
+        if (href && standalone) {
+          if (el.getAttribute('href') !== href) el.setAttribute('href', href)
+          if (el.getAttribute('rel') !== 'noopener noreferrer') el.setAttribute('rel', 'noopener noreferrer')
+          destinations.set(el, href)
+        } else {
+          if (el.getAttribute('href') !== '#') el.setAttribute('href', '#')
+          if (href) destinations.set(el, key)
+          else destinations.delete(el)
+        }
+        // Keep icons and original button labels unless an explicit edit or
+        // a printed address requires changing the visible text as well.
+        if (
+          !slot.omit &&
+          !Object.hasOwn(edits, slot.id) &&
+          slot.format !== 'displayURL' &&
+          !/[@:]|www\./.test(slot.text)
+        )
+          return
+      }
+      if (value == null && !key) return
+      paintText(el, value || '')
+    }
+    for (const slot of slots) {
+      const node = nodes.get(slot.id)
+      if (!node?.isConnected || !slot.textOnly || !['text', 'link'].includes(slot.kind)) continue
+      // Render the captions used as slide data before their animated copies.
+      if (node.id === 'wTitle' || node.id === 'wLine' || node.id === 'wMeta' || node.id === 'wLive')
+        deferred.push([slot, node])
+      else apply(slot, node)
+    }
+    for (const [slot, node] of deferred) apply(slot, node)
+    if (glass) refreshGlass()
+  }
+
   function refresh() {
     clearTimeout(pending)
     pending = undefined
@@ -414,11 +718,15 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     const previous = nodes.size
     locate(slots)
     if (nodes.size !== previous) inspector?.changed()
-    try {
-      updateVisuals?.(f)
-    } catch {}
-    if (!contents.designOnly) updateTicker(f)
-    for (const slot of slots) {
+    const textOnly = slots.some((slot) => slot.textOnly)
+    if (textOnly) applyTextSlots(slots, f, edits)
+    else {
+      try {
+        updateVisuals?.(f)
+      } catch {}
+      if (!contents.designOnly) updateTicker(f)
+    }
+    for (const slot of textOnly ? [] : slots) {
       const el = nodes.get(slot.id)
       if (!el || !el.isConnected) continue
       if (slot.kind === 'image') {
@@ -541,7 +849,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
   window.addEventListener(
     'message',
     (e) => {
-      if (e.source !== parent || e.origin !== parentOrigin) return
+      if (standalone || e.source !== parent || e.origin !== parentOrigin) return
       if (e.data?.normie === 'highlight') {
         e.stopImmediatePropagation()
         inspector?.highlight(e.data.id)
@@ -596,11 +904,34 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
         ? nearest
         : e.target.closest?.('[data-normie-field]') || nearest
       const anchor = e.target.closest?.('a')
+      if (
+        !editing &&
+        e.isTrusted &&
+        e.target.closest?.('#copyMail') &&
+        contents?.slots.some((s) => s.textOnly)
+      ) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        const address = contents.fields.email
+        if (!address) return
+        const status = document.getElementById('copyStatus')
+        const done = (ok) => {
+          if (status) status.textContent = ok ? 'Email copied.' : address
+        }
+        if (navigator.clipboard?.writeText)
+          navigator.clipboard.writeText(address).then(
+            () => done(true),
+            () => done(false),
+          )
+        else done(false)
+        return
+      }
       if (target && editing && target.localName !== 'canvas') {
         e.preventDefault()
         e.stopImmediatePropagation()
         notify('select', target.dataset.normieId, target.dataset.normieField)
       } else if (anchor) {
+        if (standalone && destinations.get(anchor) === anchor.getAttribute('href')) return
         const id = inspector?.id(anchor) || anchor.dataset.normieId
         const href = contents?.layers?.[id]?.href ? '' : anchor.getAttribute('href') || ''
         if (/^#[\w-]+$/.test(href) && document.getElementById(href.slice(1))) return
@@ -611,7 +942,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
         }
         e.preventDefault()
         e.stopImmediatePropagation()
-        notify('profile', id, anchor.dataset.normieField)
+        notify('profile', id, destinations.get(anchor) || anchor.dataset.normieField)
       }
     },
     true,
@@ -636,7 +967,8 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       document.head.append(style)
       observe()
       // Keep lazy assets available while the editor or portfolio is open.
-      setInterval(() => fetch('/__normie-ping', { credentials: 'omit' }).catch(() => {}), 60000)
+      if (!standalone)
+        setInterval(() => fetch('/__normie-ping', { credentials: 'omit' }).catch(() => {}), 60000)
       notify('load')
       // Delay DOM edits until server-rendered trees have attached their
       // listeners. The scene adapter itself was installed before any bundles.

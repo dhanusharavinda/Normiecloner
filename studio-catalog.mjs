@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
-import { cleanTheme } from './portfolio/model.mjs'
+import { cleanTheme, limits } from './portfolio/model.mjs'
+import { sampleText } from './portfolio/samples.mjs'
 import { MatchingError, templateFields, validateTemplateMap } from './portfolio-ai.mjs'
 
 function fail(status, message) {
@@ -17,13 +18,14 @@ function templateName(value) {
 
 // Library rows belong to the installation. No résumé, user edit, video
 // permissions or credential-bearing source URL belongs to a template.
-export function createCatalog(db, { hosted, directory, domain, curator }) {
+export function createCatalog(db, { hosted, directory, domain, curator, capturedOnly = false }) {
   db.exec(`CREATE TABLE IF NOT EXISTS studio_templates (
     id TEXT PRIMARY KEY, version TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL,
     archive TEXT NOT NULL, design TEXT NOT NULL, plan TEXT NOT NULL, cover BLOB NOT NULL,
     published INTEGER NOT NULL, updated INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS studio_template_archive ON studio_templates(archive)`)
-  const list = db.prepare(`SELECT id,version,name,host,published FROM studio_templates
+  const list =
+    db.prepare(`SELECT id,version,name,host,published,json_extract(design,'$.textOnly') AS textOnly FROM studio_templates
     WHERE published=1 OR ? ORDER BY updated DESC, id`)
   const lookup = db.prepare('SELECT * FROM studio_templates WHERE id=?')
   const cover = db.prepare('SELECT cover FROM studio_templates WHERE id=? AND (published=1 OR ?)')
@@ -65,7 +67,14 @@ export function createCatalog(db, { hosted, directory, domain, curator }) {
     },
     list(owner) {
       if (hosted && !domain) return []
-      return list.all(Number(canManage(owner))).map((row) => ({ ...row, published: !!row.published }))
+      return list
+        .all(Number(canManage(owner)))
+        .filter((row) => !capturedOnly || row.textOnly || !row.published)
+        .map(({ textOnly, ...row }) => ({
+          ...row,
+          published: !!row.published,
+          ...(textOnly ? { textOnly: true } : {}),
+        }))
     },
     cover(owner, id) {
       if (hosted && !domain) return
@@ -75,9 +84,16 @@ export function createCatalog(db, { hosted, directory, domain, curator }) {
       authorize(owner)
       const { archive, host, elements, theme, review } = design
       if (!/^[a-f0-9]{64}$/.test(archive) || !preview) fail(400, 'Missing capture.')
-      const plan = planFor(elements, mapping)
+      const plan = capturedOnly ? { bindings: {}, omit: [] } : planFor(elements, mapping)
       const id = randomUUID()
-      const data = { archive, host, elements, theme: cleanTheme(theme), review: !!review }
+      const data = {
+        archive,
+        host,
+        elements,
+        theme: cleanTheme(theme),
+        review: !!review,
+        ...(capturedOnly ? { textOnly: true, sample: { fields: sampleText('portrait'), edits: {} } } : {}),
+      }
       const bytes = Buffer.from(preview.slice('data:image/jpeg;base64,'.length), 'base64')
       put.run(
         id,
@@ -96,6 +112,8 @@ export function createCatalog(db, { hosted, directory, domain, curator }) {
       const row = load(owner, id, version)
       const design = JSON.parse(row.design)
       const plan = JSON.parse(row.plan)
+      if (capturedOnly && !design.textOnly) fail(400, 'Choose an interactive text template.')
+      if (design.textOnly && !design.sample) design.sample = { fields: sampleText('portrait'), edits: {} }
       // Use this revision for the whole interview. A curator can update the
       // library later without changing anyone's generated project.
       design.plan = plan
@@ -113,21 +131,37 @@ export function createCatalog(db, { hosted, directory, domain, curator }) {
       const design = JSON.parse(row.design)
       const plan = JSON.parse(row.plan)
       const view = await clones.templateView(id, design, plan, origin)
-      const options = canManage(owner)
-        ? Object.fromEntries(design.elements.map((e) => [e.id, templateFields(e)]))
-        : undefined
-      return { view, theme: design.theme, review: design.review, options }
+      const options =
+        canManage(owner) && !design.recipe
+          ? Object.fromEntries(
+              design.elements.map((e) => [
+                e.id,
+                design.textOnly && e.kind === 'image' ? [] : templateFields(e),
+              ]),
+            )
+          : undefined
+      return {
+        view,
+        theme: design.theme,
+        review: design.review,
+        options,
+        ...(design.sample ? { sample: design.sample } : {}),
+      }
     },
     edit(owner, body, clones) {
       authorize(owner)
       const { id, version, published, plan, name } = body
       const row = typeof id === 'string' && lookup.get(id)
       if (!row || row.version !== version) fail(409, 'This template changed. Reopen it from the gallery.')
+      const design = JSON.parse(row.design)
+      if (design.recipe) fail(400, 'Update this design with the template installer.')
       if (body.remove === true) {
         remove.run(id, version)
       } else {
         if (typeof published !== 'boolean') fail(400, 'Choose a template visibility.')
-        const next = planFor(JSON.parse(row.design).elements, plan)
+        const next = planFor(design.elements, plan)
+        if (design.textOnly && Object.values(next.bindings).some((field) => !Object.hasOwn(limits, field)))
+          fail(400, 'Assign text fields only.')
         update.run(
           templateName(name),
           JSON.stringify(next),

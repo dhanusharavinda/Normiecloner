@@ -5,6 +5,9 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createClones } from './studio-clones.mjs'
 import { downloadPortfolio } from './studio-export.mjs'
+import { downloadClone } from './clone-export.mjs'
+import { extractResume } from './resume-extract.mjs'
+import { studioProvider } from './studio-provider.mjs'
 import { serveVideo } from './studio-videos.mjs'
 import { createCatalog } from './studio-catalog.mjs'
 import { portfolioHost } from './preview-server.mjs'
@@ -51,6 +54,7 @@ const files = {
   '/studio/style.css': 'portfolio/style.css',
   '/studio/app.mjs': 'portfolio/app.mjs',
   '/studio/gallery.mjs': 'portfolio/gallery.mjs',
+  '/studio/text-form.mjs': 'portfolio/text-form.mjs',
   '/studio/editions.mjs': 'portfolio/editions.mjs',
   '/studio/samples.mjs': 'portfolio/samples.mjs',
   '/studio/gallery.css': 'portfolio/gallery.css',
@@ -165,6 +169,8 @@ export function createStudio({
   curator = process.env.NORMIE_TEMPLATE_OWNER?.trim(),
   normalizer,
   curatedOnly = false,
+  capturedOnly = false,
+  extractor,
 }) {
   const base = new URL(origin)
   const hosted = base.protocol === 'https:'
@@ -177,6 +183,8 @@ export function createStudio({
     CREATE INDEX IF NOT EXISTS receipt_period ON import_receipts(owner,month);
     CREATE TABLE IF NOT EXISTS studio_template_receipts(owner TEXT NOT NULL, request TEXT NOT NULL,
       PRIMARY KEY(owner,request));
+    CREATE TABLE IF NOT EXISTS studio_extractions(owner TEXT NOT NULL, generation TEXT NOT NULL,
+      PRIMARY KEY(owner,generation));
     CREATE TABLE IF NOT EXISTS sites(owner TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, version TEXT NOT NULL,
       project TEXT NOT NULL, html BLOB NOT NULL, packed BLOB NOT NULL);`)
   const auth = createAuth(db, { hosted, qa: base.port === '4187' })
@@ -218,11 +226,43 @@ export function createStudio({
   const left = (owner, period = month()) => creditLimit - (used.get(owner, period)?.used || 0)
   const publicLink = (slug) => (domain ? 'https://' + slug + '.' + domain : origin + '/p/' + slug)
   const serveAsset = assets()
-  const catalog = createCatalog(db, { hosted, directory, domain, curator })
+  const catalog = createCatalog(db, { hosted, directory, domain, curator, capturedOnly })
   const clones = createClones(db, directory, domain, spend, catalog)
+  const isCapturedDraft = db.prepare(`SELECT 1 FROM studio_clones
+    WHERE owner=? AND generation=? AND json_extract(slots,'$[0].textOnly')=1`)
   const visitors = visitorPages(db, clones)
   const publishQueue = createQueue(4)
   const downloadQueue = createQueue(4)
+  const extractionQueue = createQueue(3, 12)
+  const extracting = new Map()
+  const extracted = db.prepare('SELECT 1 FROM studio_extractions WHERE owner=? AND generation=?')
+  const markExtracted = db.prepare('INSERT INTO studio_extractions VALUES (?,?)')
+  async function extract(owner, { generation, text }) {
+    if (draining || closed) fail(503, 'Studio is restarting. Try again shortly.')
+    if (extracting.has(owner)) fail(409, 'Your résumé is already being read.')
+    if (
+      typeof generation !== 'string' ||
+      !credited.get(owner, generation) ||
+      !JSON.parse(clones.lookup(owner, generation).slots)[0]?.textOnly
+    )
+      fail(400, 'Open a captured portfolio before importing a résumé.')
+    if (extracted.get(owner, generation))
+      fail(409, 'This draft has already imported a résumé. You can edit all fields manually.')
+    const provider = studioProvider(hosted)
+    if (!extractor && provider.id !== 'openai')
+      fail(503, 'OpenAI is unavailable. You can still edit every text field.')
+    const task = extractionQueue(async () => {
+      const fields = extractor ? await extractor(text) : await extractResume(text, await provider.options())
+      markExtracted.run(owner, generation)
+      return { fields }
+    })
+    extracting.set(owner, task)
+    try {
+      return await task
+    } finally {
+      extracting.delete(owner)
+    }
+  }
   // SQLite reads, writes and JSON serialization run on the event loop. When
   // many owners open or save image-heavy drafts together, yield to sockets
   // and status polls between small groups. Never hold a slot for an upload.
@@ -239,6 +279,7 @@ export function createStudio({
   }
   const flow = createFlow({
     curatedOnly,
+    capturedOnly,
     catalog,
     normalizer,
     read: read || cloneReader({ hosted, domain, directory, resolveArchive }),
@@ -336,6 +377,28 @@ export function createStudio({
       )
     if (curatedOnly && receipt?.curated && (project.clone || !project.theme.edition || project.layout))
       fail(400, 'Choose one of the available portfolio templates.')
+    if (!project.clone && receipt && isCapturedDraft.get(owner, project.generation))
+      fail(400, 'Use the original captured template to export this draft.')
+    if (project.clone) {
+      const slots = JSON.parse(clones.lookup(owner, project.generation).slots)
+      if (!!project.textOnly !== !!slots[0]?.textOnly)
+        fail(400, 'Check the original template and reopen the editor.')
+      if (project.textOnly) {
+        const ids = new Set(
+          slots.filter((slot) => ['text', 'link'].includes(slot.kind)).map((slot) => slot.id),
+        )
+        if (
+          project.layout ||
+          Object.keys(project.layers || {}).length ||
+          Object.keys(project.imageEdits).length ||
+          project.fields.portrait ||
+          project.fields.photo1 ||
+          project.fields.photo2 ||
+          Object.keys(project.edits).some((id) => !ids.has(id))
+        )
+          fail(400, 'This template accepts text changes only.')
+      }
+    }
     return project
   }
 
@@ -357,6 +420,8 @@ export function createStudio({
 
   function download(owner, body, res) {
     const project = checkedProject(owner, body.project, revision.get(owner))
+    if (project.clone && project.textOnly)
+      return downloadClone(res, directory, clones.lookup(owner, project.generation), project)
     if (project.clone) fail(400, 'Choose a portfolio template to download an edited site.')
     const reel = project.reel && clones.videos.playback(owner, project.generation)(project.reel)
     if (project.reel && !reel) fail(400, 'Upload your video again or remove it.')
@@ -476,10 +541,11 @@ export function createStudio({
           return json({
             hosted,
             curatedOnly,
+            capturedOnly,
             username: user.username,
             owner,
             remaining: left(owner),
-            ai: flow.ai,
+            ai: extractor ? 'openai' : flow.ai,
             canManageTemplates: catalog.canManage(owner) && (!hosted || !!domain),
             domain,
             job: job?.state === 'working' ? job.id : null,
@@ -500,6 +566,7 @@ export function createStudio({
         return json(job)
       }
       if (get) return res.writeHead(404).end()
+      if (action === 'extract') return json(await extract(owner, await readBody(req, 50000)))
       if (action === 'template-preview')
         return json(await catalog.preview(owner, await readBody(req, 2048), clones, origin))
       if (action === 'template-edit') return json(catalog.edit(owner, await readBody(req, 18000), clones))
@@ -528,7 +595,9 @@ export function createStudio({
       }
       if (action === 'play') {
         const { id } = await readBody(req, 2048)
-        return json(await clones.view(owner, id, origin))
+        const view = await clones.view(owner, id, origin)
+        if (view.textOnly) view.extracted = !!extracted.get(owner, id)
+        return json(view)
       }
       if (action === 'prepare') return json(flow.prepare(owner, await readBody(req, 18000)))
       if (action === 'import') return json(flow.generate(owner, await readBody(req, 135000)))
@@ -560,7 +629,7 @@ export function createStudio({
     draining = false
   handle.warm = serveAsset.warm
   handle.ready = () => {
-    if (closed || draining || !flow.ai) return false
+    if (closed || draining || (!capturedOnly && !flow.ai)) return false
     try {
       probe.get()
       return true
@@ -573,6 +642,7 @@ export function createStudio({
     // A just-completed match may still be waiting for its first client poll.
     const pending = [...flow.jobs.values()].some((job) => job.state === 'working' || job.state === 'done')
     await flow.drain()
+    await Promise.allSettled(extracting.values())
     return pending
   }
   handle.close = () => {

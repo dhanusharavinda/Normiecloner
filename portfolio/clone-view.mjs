@@ -232,7 +232,7 @@ export function mountClone(host, descriptor, hooks = {}) {
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
     frame.referrerPolicy = 'no-referrer'
     frame.title = 'Personalized website'
-    if (descriptor.designOnly) {
+    if (descriptor.designOnly || descriptor.textOnly) {
       profile.hidden = true
       frame.style.height = '100%'
     }
@@ -254,7 +254,7 @@ export function mountClone(host, descriptor, hooks = {}) {
   }
   openFrame()
   const previewSize =
-    hooks.layers &&
+    (hooks.layers || (descriptor.textOnly && hooks.select)) &&
     new ResizeObserver(() => {
       clearTimeout(resizeTimer)
       if (host.clientWidth && host.clientWidth <= 768 !== narrow) {

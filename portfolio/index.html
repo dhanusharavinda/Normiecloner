@@ -142,6 +142,39 @@
             </form>
           </div>
           <div id="content" hidden>
+            <div id="textEditor" hidden>
+              <h2 id="captureTitle">Edit text</h2>
+              <p class="hint">
+                Click text in the preview or edit it below. The original layout, motion and media stay in
+                place.
+              </p>
+              <details id="extractPanel" hidden>
+                <summary>Fill from résumé (optional)</summary>
+                <p class="hint">
+                  Use OpenAI once per draft to extract existing details. Only résumé text is sent. Review it
+                  before continuing.
+                </p>
+                <label>PDF, DOCX or TXT<input id="resumeFile" type="file" accept=".txt,.pdf,.docx" /></label>
+                <label
+                  >Résumé text<textarea
+                    id="resumeText"
+                    rows="5"
+                    maxlength="32000"
+                    placeholder="Or paste your résumé here"
+                  ></textarea>
+                </label>
+                <button type="button" class="primary" id="extractText" disabled>Extract details</button>
+                <p class="hint" id="extractNote" role="status"></p>
+                <div id="suggestions"></div>
+                <button type="button" id="applyText" hidden>Apply selected fields</button>
+              </details>
+              <div id="textFields"></div>
+              <details id="extraCopy">
+                <summary>More page text</summary>
+                <input type="search" id="findCopy" aria-label="Find page text" placeholder="Find page text" />
+                <div id="copyFields"></div>
+              </details>
+            </div>
             <h2 id="detailsHeading">Portfolio details</h2>
             <details id="reelTools" hidden>
               <summary>Showreel</summary>

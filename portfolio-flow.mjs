@@ -95,6 +95,7 @@ function spareProjectLayers(elements, bindings, fields, edits) {
 
 export function createFlow({
   curatedOnly = false,
+  capturedOnly = false,
   read,
   hosted,
   mapper,
@@ -227,6 +228,16 @@ export function createFlow({
       body.catalogId
     )
       fail(400, 'Enter a public portfolio URL.')
+    if (capturedOnly) {
+      return run(owner, body, 'catalog', 'Capturing portfolio', async (job) => {
+        const capture = await captures.get(url, (status, position) => {
+          job.status = status
+          job.position = position
+        })
+        job.catalogId = catalog.add(owner, name, capture)
+        job.state = 'template'
+      })
+    }
     const ai = provider()
     if (!ai.id) fail(503, 'Configure AI before importing a template.')
     if (body.provider !== ai.id) fail(409, 'Refresh Studio to check the selected AI provider.')
@@ -264,6 +275,7 @@ export function createFlow({
     const file = typeof body.file === 'string' ? body.file : ''
     const template = Number.isInteger(body.template) && !!templates[body.template]
     const imported = typeof body.catalogId === 'string' && !!body.catalogId
+    if (capturedOnly && !file && !imported) fail(400, 'Choose a captured design in Templates.')
     if (curatedOnly && !file && !imported && !editions.includes(body.template))
       fail(400, 'Choose a portfolio template. Use the ZIP builder for website URLs.')
     if (
@@ -274,47 +286,79 @@ export function createFlow({
     )
       fail(400, 'Choose one design source.')
     const selection = imported ? catalog.select(owner, body.catalogId, body.version) : null
+    if (selection?.design.textOnly && body.start !== true)
+      fail(400, 'Refresh Studio and choose Edit text to open this capture.')
     sources.delete(owner)
-    return run(owner, body, 'prepare', template ? 'Preparing template' : 'Starting capture', async (job) => {
-      const { design, preview } =
-        selection ||
-        (template
-          ? { design: templateSource(body.template) }
-          : await captures.get(file ? 'archive:' + file : url, (status, position) => {
-              job.status = status
-              if (position) job.position = position
-              else delete job.position
-            }))
-      const { host, elements } = design
-      const staged = !hosted && file && design.archive && stageClone ? stageClone(owner, design) : null
-      sources.set(owner, {
-        id: job.id,
-        generation: staged?.generation || job.id,
-        design: staged ? { ...design, elements: staged.elements } : design,
-        expires: Date.now() + ttl,
-        round: 0,
-      })
-      Object.assign(job, {
-        state: 'ready',
-        host,
-        ...(selection ? { libraryName: selection.name } : {}),
-        count: staged?.elements.length ?? elements.length,
-        ...(design.review ? { review: true } : {}),
-        ...(staged
-          ? {
-              saved: {
-                generation: staged.generation,
-                archive: design.archive,
-                theme: design.theme,
-                still: !!design.still,
-              },
-            }
-          : {}),
-        template: design.template,
-        file: design.file,
-        preview,
-      })
-    })
+    return run(
+      owner,
+      body,
+      'prepare',
+      template || selection ? 'Opening template' : 'Starting capture',
+      async (job) => {
+        const { design, preview } =
+          selection ||
+          (template
+            ? { design: templateSource(body.template) }
+            : await captures.get(file ? 'archive:' + file : url, (status, position) => {
+                job.status = status
+                if (position) job.position = position
+                else delete job.position
+              }))
+        const { host, elements } = design
+        if (selection && design.textOnly && body.start === true) {
+          const { bindings, omit } = design.plan
+          const assigned = new Set(['name', 'headline', ...Object.values(bindings)])
+          const fields = Object.fromEntries(
+            Object.entries(design.sample.fields).filter(([field]) => assigned.has(field)),
+          )
+          const project = cleanProject({
+            generation: job.id,
+            clone: true,
+            textOnly: true,
+            fields,
+            edits: design.sample.edits,
+            theme: design.theme,
+          })
+          saveClone(owner, job.id, month(), design, bindings, omit)
+          Object.assign(job, {
+            state: 'done',
+            project,
+            manual: true,
+            remaining: left(owner),
+            matches: Object.keys(bindings).length,
+          })
+          return
+        }
+        const staged = !hosted && file && design.archive && stageClone ? stageClone(owner, design) : null
+        sources.set(owner, {
+          id: job.id,
+          generation: staged?.generation || job.id,
+          design: staged ? { ...design, elements: staged.elements } : design,
+          expires: Date.now() + ttl,
+          round: 0,
+        })
+        Object.assign(job, {
+          state: 'ready',
+          host,
+          ...(selection ? { libraryName: selection.name } : {}),
+          count: staged?.elements.length ?? elements.length,
+          ...(design.review ? { review: true } : {}),
+          ...(staged
+            ? {
+                saved: {
+                  generation: staged.generation,
+                  archive: design.archive,
+                  theme: design.theme,
+                  still: !!design.still,
+                },
+              }
+            : {}),
+          template: design.template,
+          file: design.file,
+          preview,
+        })
+      },
+    )
   }
 
   function generate(owner, body) {
@@ -323,6 +367,8 @@ export function createFlow({
     const source = sources.get(owner)
     if (!source || source.id !== body.sourceId || source.expires <= Date.now())
       fail(409, 'Prepare the clone or template again before matching.')
+    if (capturedOnly || source.design.textOnly)
+      fail(400, 'Reopen Templates and choose Edit text to start without AI.')
     if (curatedOnly && !source.design.plan) fail(400, 'Choose a listed template to create a portfolio.')
     if (body.manual === true) {
       const { design } = source

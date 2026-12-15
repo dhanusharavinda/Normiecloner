@@ -20,6 +20,7 @@ function describe(design, bindings, omit = []) {
     text: e.text,
     selector: selector.test(e.selector) ? e.selector : '',
     field: bindings[e.id] || '',
+    ...(design.textOnly ? { textOnly: true, format: e.format } : {}),
     omit: !bindings[e.id] && omit.includes(e.id),
   }))
 }
@@ -172,7 +173,14 @@ export function createClones(db, directory, domain, spend, { usesTemplate = () =
       closePortfolios(folder + sep, owner, row.matched ? publication?.version : 'design')
       throw Object.assign(Error('This portfolio is no longer available.'), { status: 404 })
     }
-    return { url, host: row.host, slots: JSON.parse(row.slots), designOnly: !row.matched }
+    const slots = JSON.parse(row.slots)
+    return {
+      url,
+      host: row.host,
+      slots,
+      designOnly: !row.matched,
+      ...(slots[0]?.textOnly ? { textOnly: true } : {}),
+    }
   }
   // Only the archive and sample fields are shared. Library previews have
   // their own playback origin and cannot resolve any owner's video uploads.
@@ -188,7 +196,13 @@ export function createClones(db, directory, domain, spend, { usesTemplate = () =
       getVideo: () => undefined,
     })
     if (closed || !touchPortfolio(url)) throw unavailable()
-    return { url, host: design.host, slots: describe(design, bindings, omit), designOnly: false }
+    return {
+      url,
+      host: design.host,
+      slots: describe(design, bindings, omit),
+      designOnly: false,
+      ...(design.textOnly ? { textOnly: true } : {}),
+    }
   }
   return {
     saveClone,

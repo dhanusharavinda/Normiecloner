@@ -11,6 +11,7 @@ import { templateTools } from './template-tools.mjs'
 import { slideGesture, trackSliderGestures } from './sliders.mjs'
 import { readBuild, writeBuild, restoreDraft } from './saved-builds.mjs'
 import { createGallery } from './gallery.mjs'
+import { createTextForm } from './text-form.mjs'
 import { sampleFields } from './template-cover.mjs'
 
 trackSliderGestures()
@@ -91,7 +92,7 @@ async function api(action, body) {
       method: body ? 'POST' : 'GET',
       headers: { 'X-Studio': '1', 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(action === 'extract' ? 100000 : 60000),
     })
     data = await res.json()
   } catch {
@@ -250,6 +251,18 @@ $('editPortfolio').onclick = () => {
   compare(false)
   tab('content')
 }
+const textForm = createTextForm({
+  api,
+  labels,
+  record,
+  changed,
+  getProject: () => project,
+  focus: (id) => player?.focus(id),
+  pending(value) {
+    filePending = value
+    price()
+  },
+})
 const inspector = createInspector({
   controls,
   labels,
@@ -270,6 +283,7 @@ const inspector = createInspector({
 })
 function releaseClone() {
   player?.destroy()
+  textForm.clear()
   if (playback) inspector.clear()
   player = playback = null
   picking = false
@@ -278,7 +292,8 @@ function displayClone(recovered) {
   const id = project.generation
   if (playback?.id === id) {
     player?.paint(project, picking)
-    inspector.refresh()
+    if (project.textOnly) textForm.refresh()
+    else inspector.refresh()
     return
   }
   releaseClone()
@@ -292,9 +307,10 @@ function displayClone(recovered) {
       if (playback !== current) return
       current.url = descriptor.url
       current.checked = Date.now()
-      inspector.start(descriptor.slots)
+      if (descriptor.textOnly) textForm.start(descriptor, user.ai === 'openai')
+      else inspector.start(descriptor.slots)
       player = mountClone($('cloneView'), descriptor, {
-        ...inspector.hooks,
+        ...(descriptor.textOnly ? { select: textForm.select } : inspector.hooks),
         warn: (message) => reconnect(current, message),
       })
       player.paint(project, picking)
@@ -343,7 +359,8 @@ function paint() {
   const view = sample || project
   templateInspector.show(!view.clone && canEdit())
   $('detailsHeading').hidden = $('questions').hidden = !!view.clone
-  $('content').classList.toggle('editingClone', !!view.clone)
+  $('content').classList.toggle('editingClone', !!view.clone && !view.textOnly)
+  $('textEditor').hidden = !view.textOnly
   const f = view.fields
   $('questions').textContent = !f.name?.trim()
     ? 'What name should visitors see?'
@@ -353,7 +370,8 @@ function paint() {
         ? 'Replace the original photos and review the text before publishing.'
         : 'Only filled fields will appear on your site.'
   cancelAnimationFrame(renderFrame)
-  $('elementEditor').hidden = !view.clone
+  $('elementEditor').hidden = !view.clone || !!view.textOnly
+  if (view.textOnly) $('profile').hidden = true
   $('cloneView').hidden = !view.clone
   frame.hidden = !!view.clone
   document.querySelector('[data-tab=style]').hidden = !!view.clone
@@ -606,9 +624,14 @@ let portrait,
 const gallery = createGallery({
   api,
   labels,
-  choose(value) {
+  choose(value, item) {
     if (step !== 'source' || savedBuild?.staged) reset()
     $('template').value = value
+    if (item?.textOnly) {
+      for (const id of ['savedClone', 'reference']) $(id).value = ''
+      gallery.clearSample()
+      return runImport(() => trackJob({ catalogId: item.id, version: item.version, start: true }))
+    }
     $('template').dispatchEvent(new Event('input'))
     prepare()
   },
@@ -652,7 +675,13 @@ function price() {
   const text = $('resume').value.trim()
   const lines = text.split('\n').filter((line) => line.trim()).length
   const tooLong = text.length > 9000 || lines > 160
-  $('prepare').textContent = template ? 'Use template' : file ? 'Open saved portfolio' : 'Clone and verify'
+  $('prepare').textContent = template
+    ? user?.capturedOnly
+      ? 'Edit text · 1 credit'
+      : 'Use template'
+    : file
+      ? 'Open saved portfolio'
+      : 'Clone and verify'
   $('prepare').disabled = localFile ? busy || filePending : !ready || !(hasURL || template)
   $('cost').textContent =
     (user?.curatedOnly ? '1 credit per new draft · ' : '1 credit per finished portfolio · ') +
@@ -666,7 +695,8 @@ function price() {
   $('count').classList.toggle('error', tooLong)
   const locked = !user || busy || filePending || !canEdit()
   $('publish').disabled = locked || publishing
-  $('downloadPortfolio').hidden = !project.theme.edition || !!project.clone || !canEdit()
+  $('downloadPortfolio').hidden =
+    (!project.textOnly && (!project.theme.edition || !!project.clone)) || !canEdit()
   $('downloadPortfolio').disabled = locked || publishing
   $('manual').disabled = !ready
   $('reelFile').disabled = $('removeReel').disabled = locked
@@ -682,6 +712,7 @@ function price() {
   for (const button of selectAll('[data-tab]'))
     button.disabled = button.dataset.tab === 'start' ? busy : locked
   $('desktop').hidden = $('phone').hidden = browsing || !$('clonePreview').hidden || !$('building').hidden
+  $('pick').textContent = project.textOnly ? 'Edit text' : 'Inspect'
   $('interact').hidden = $('pick').hidden = $('desktop').hidden || !project.clone || !canEdit()
   $('previewLabel').textContent = browsing
     ? 'Template library'
@@ -1054,7 +1085,12 @@ async function follow(job, { editFirst, build }) {
   if (job.manual) {
     tab('content')
     $('summary').textContent = 'Sample content is ready to edit.'
-    note('This draft uses sample content. Replace the profile, projects and contact links before sharing.')
+    if (project.textOnly) {
+      $('summary').textContent = 'Your captured template is ready to edit.'
+      $('editingTip').textContent =
+        'Edit the sample text, then review the original media and links before sharing.'
+    } else
+      note('This draft uses sample content. Replace the profile, projects and contact links before sharing.')
   }
   $('reelTools').open = project.theme.edition === 'motion'
   frame.contentDocument?.documentElement.scrollTo(0, 0)
@@ -1145,7 +1181,7 @@ async function prepare(editFirst = false) {
     : file
       ? { file }
       : imported
-        ? { catalogId: imported.id, version: imported.version }
+        ? { catalogId: imported.id, version: imported.version, ...(imported.textOnly ? { start: true } : {}) }
         : { template: Number($('template').value) }
   await runImport(async () => {
     if (file && !url && !user.hosted && (await resumeBuild(file))) return
@@ -1289,7 +1325,11 @@ $('downloadPortfolio').onclick = async () => {
     anchor.download = 'portfolio.zip'
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(anchor.href), 60000)
-    note('ZIP ready. Extract the folder and open index.html to view your portfolio.')
+    note(
+      project.textOnly
+        ? 'ZIP ready. Serve the extracted folder at the root of a static site.'
+        : 'ZIP ready. Extract the folder and open index.html to view your portfolio.',
+    )
   } catch (err) {
     error(err)
   } finally {
@@ -1351,9 +1391,11 @@ $('publish').onclick = () => {
   const f = project.fields
   if (!f.name?.trim() || !f.headline?.trim()) {
     tab('content')
-    if (project.clone) inspector.profile()
+    if (project.clone && !project.textOnly) inspector.profile()
     note('Add a name and a headline to publish. The rest is optional.', true)
-    controls.get(!f.name?.trim() ? 'name' : 'headline').focus()
+    const field = !f.name?.trim() ? 'name' : 'headline'
+    if (project.textOnly) textForm.select(null, field)
+    else controls.get(field).focus()
     return
   }
   try {
@@ -1494,12 +1536,19 @@ async function init() {
       'Your résumé file stays in this browser. Published portfolios and uploaded videos are stored on the server.'
     $('provider').textContent = ''
   }
+  if (user.capturedOnly) {
+    $('startHint').textContent =
+      'Choose a captured website and fill in its text. You can import details from a résumé later.'
+    document.querySelector('.steps').hidden = true
+    $('building').querySelector('p').textContent = 'Opening the original Normie capture.'
+  }
   for (const picker of [$('template'), $('look')]) {
     for (const option of [...picker.options]) {
       if (
         option.value &&
         option.value !== 'custom' &&
-        editions.includes(Number(option.value)) !== !!user.curatedOnly
+        ((user.capturedOnly && picker === $('template')) ||
+          editions.includes(Number(option.value)) !== !!user.curatedOnly)
       )
         option.remove()
     }

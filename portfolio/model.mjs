@@ -185,6 +185,7 @@ export function cleanProject(project) {
     result.generation = project.generation
   if (result.generation && project.clone === true) {
     result.clone = true
+    if (project.textOnly === true) result.textOnly = true
     if (project.layers) result.layers = cleanLayers(project.layers)
     result.imageEdits = { ...project.imageEdits }
     result.edits = {}

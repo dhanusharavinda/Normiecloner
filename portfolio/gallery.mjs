@@ -47,11 +47,11 @@ function presetPreview(index, host) {
   }
 }
 
-function importedPreview(host, { view, theme }, warn, select) {
+function importedPreview(host, { view, theme, sample }, warn, select) {
   const container = document.createElement('div')
   host.replaceChildren(container)
   const player = mountClone(container, view, { warn, select })
-  const project = { fields: sampleFields(0), theme }
+  const project = { ...(sample || { fields: sampleFields(0) }), theme }
   const paint = () => player.paint(project, !!select)
   paint()
   return {
@@ -81,7 +81,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
     fieldLabels['body' + n] = 'Project ' + n + ' description'
     fieldLabels['link' + n] = 'Project ' + n + ' URL'
   }
-  let user, current, detail, dispose, stopSample, sampleItem, lastButton
+  let user, current, detail, dispose, stopSample, sampleItem, lastButton, managing
   let items = [],
     builds = [],
     filter = 'all',
@@ -120,7 +120,9 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
   }
   function render() {
     const query = $('gallerySearch').value.toLowerCase().trim()
-    const available = builtins.filter((item) => editions.includes(item.index) === !!user.curatedOnly)
+    const available = user.capturedOnly
+      ? []
+      : builtins.filter((item) => editions.includes(item.index) === !!user.curatedOnly)
     const matches = [...items, ...available].filter(
       (item) =>
         (filter === 'all' ? item.kind !== 'draft' : filter === item.kind) &&
@@ -160,10 +162,10 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
     })
     const showingBuilds = filter === 'saved'
     panel.classList.toggle('curated', !!user.curatedOnly && !showingBuilds)
-    $('gallerySearch').hidden = !!user.curatedOnly && !showingBuilds && !items.length
+    $('gallerySearch').hidden = !!user.curatedOnly && !showingBuilds && items.length <= 6 && !query
     $('gallerySearch').placeholder = showingBuilds ? 'Search saved builds' : 'Search templates'
     $('galleryTabs').querySelector('[data-filter=shared]').hidden =
-      !!user.curatedOnly && !items.some((item) => item.published)
+      !!user.capturedOnly || (!!user.curatedOnly && !items.some((item) => item.published))
     const visible = showingBuilds
       ? builds
           .filter((build) => [build.host, build.file].some((value) => value?.toLowerCase().includes(query)))
@@ -183,7 +185,9 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
           ? 'No interactive builds saved on this computer.'
           : filter === 'draft'
             ? 'Your template drafts will appear here.'
-            : 'No imported designs yet.'
+            : user.capturedOnly
+              ? 'No captured templates installed. Ask the curator to install or import a design.'
+              : 'No imported designs yet.'
     $('galleryRetry').hidden = !galleryFailed
   }
   async function refresh() {
@@ -191,11 +195,13 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
     try {
       const data = await api('templates')
       if (ticket !== loading) return
-      items = data.items.map((item) => ({
-        ...item,
-        description: item.host,
-        kind: item.published ? 'shared' : 'draft',
-      }))
+      items = data.items
+        .filter((item) => item.published || managing)
+        .map((item) => ({
+          ...item,
+          description: item.host,
+          kind: item.published ? 'shared' : 'draft',
+        }))
       failed = false
       const selected = pick.value
       for (const option of [...pick.options]) if (option.value.startsWith('library-')) option.remove()
@@ -387,6 +393,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
         const result = await api('template-preview', { id: item.id, version: item.version })
         if (current !== item) return
         detail = result
+        if (user.capturedOnly && !managing) detail.options = undefined
         message(detail.review ? 'This capture has playback warnings. Check the animations and links.' : '')
         previewMapping()
         if (detail.options) configure()
@@ -404,6 +411,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
       }
     } else dispose = presetPreview(item.index, $('detailFrame'))
     $('useDesign').hidden = item.kind === 'draft'
+    $('useDesign').textContent = item.textOnly ? 'Edit text · 1 credit' : 'Use template'
     $('useDesign').disabled = !user.remaining
     if (!user.remaining && item.kind !== 'draft')
       message('You can preview designs. All 10 credits have been used this month.')
@@ -412,7 +420,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
     if (!current || dirty || saving) return
     const item = current
     close()
-    choose(key(item))
+    choose(key(item), item)
   }
   async function save(published, remove = false) {
     if (saving || !current?.id || !user.canManageTemplates || (!remove && !detail?.options)) return
@@ -435,7 +443,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
       await api('template-edit', { id, version, name, published, plan, remove })
       dirty = false
       items = items.filter((item) => item.id !== id)
-      filter = published ? 'shared' : remove ? 'all' : 'draft'
+      filter = published ? (user.capturedOnly ? 'all' : 'shared') : remove ? 'all' : 'draft'
       $('gallerySearch').value = ''
       render()
     } catch (err) {
@@ -482,7 +490,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
   return {
     init(me) {
       user = me
-      const managing =
+      managing =
         user.canManageTemplates && (!user.curatedOnly || new URLSearchParams(location.search).has('manage'))
       $('galleryTabs').querySelector('[data-filter=builtin]').hidden = !!user.curatedOnly
       if (user.curatedOnly)
@@ -496,6 +504,14 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
           (user.ai === 'openai' ? 'OpenAI' : 'your local model') +
           '. This creates a private draft and uses no portfolio credits.'
         : 'Connect an AI provider to import templates.'
+      if (user.capturedOnly) {
+        $('galleryImport').querySelector('p').textContent =
+          'Normie captures the page and its assets. Choose which text becomes fillable, then review the preview.'
+        $('buildTemplate').textContent = 'Capture with Normie'
+        $('galleryProvider').textContent = 'Manual field assignment. No AI or portfolio credits needed.'
+        $('mappingTools').querySelector('p').textContent =
+          'Assign each label to a text field. The captured media stays in place.'
+      }
       render()
       refresh()
     },
@@ -516,7 +532,7 @@ export function createGallery({ api, labels, choose, editBuild, importURL }) {
       $('openTemplates').disabled = value
       $('browseTemplates').disabled = $('importTemplate').disabled = value
       for (const edit of $('galleryList').querySelectorAll('article button')) edit.disabled = value
-      $('buildTemplate').disabled = value || !user?.ai
+      $('buildTemplate').disabled = value || (!user?.ai && !user?.capturedOnly)
       $('galleryURL').disabled = $('galleryName').disabled = value
       $('galleryAdd').disabled = value
       $('galleryBack').disabled = value

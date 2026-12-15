@@ -22,7 +22,7 @@ sudo install -m 0600 deploy/studio.env.example /etc/normie/studio.env
 sudoedit /etc/normie/studio.env
 ```
 
-Set the two hostnames and the server's OpenAI key in the private environment file. Use plain `NAME=value` lines. Keep the real file outside Git. Set `NORMIE_CAPTURE_WORKERS=1` initially. Matching has its own queue. Increasing the capture limit also increases peak Chromium, build and disk usage. Leave the wildcard domain empty only for a template-only service.
+Set the two hostnames in the private environment file. An OpenAI key is optional for résumé extraction. Use plain `NAME=value` lines. Keep the real file outside Git. Set `NORMIE_CAPTURE_WORKERS=1` initially. Optional résumé extraction has its own queue. Increasing the capture limit also increases peak Chromium, build and disk usage. Captured templates require the wildcard playback domain.
 
 Install the application dependencies as the checkout owner. The service user needs read access to code and dependencies and write access to the setup directories above. Use the same architecture and Node version for setup and runtime.
 
@@ -45,7 +45,7 @@ sudo systemd-run --wait --pipe --collect --uid=normie --gid=normie \
 
 ## Template curator
 
-Hosted Studio requires a wildcard playback domain and AI provider for importing designs. Create the curator's account first. On the server, look up the account ID using the actual data directory and username. The example uses the standard directory and an account called `designer`.
+Hosted Studio requires a wildcard playback domain for captured templates. To install the three approved captures, run `npm run templates:install -- /path/to/data /path/to/downloads` with the real persistent data directory and a directory containing the three Normie ZIPs as the non-root service account. Missing ZIPs will be captured again. Review usage rights before sharing any source media. For additional designs, use `/studio?manage=1` and assign fields manually. Create the curator's account first. On the server, look up the account ID using the actual data directory and username. The example uses the standard directory and an account called `designer`.
 
 ```sh
 sudo -u normie -H node --input-type=module -e '
@@ -83,9 +83,9 @@ curl -fsS https://studio.example.org/healthz
 curl -fsS https://studio.example.org/readyz
 ```
 
-- `/healthz` reports process liveness. `/readyz` checks configured AI and a SQLite read. Both return minimal JSON on the editor host. Neither endpoint contacts the model or launches a browser.
+- `/healthz` reports process liveness. `/readyz` checks service readiness and a SQLite read. Both return minimal JSON on the editor host. Neither endpoint contacts the model or launches a browser.
 - Preserve the original Host and overwrite X-Real-IP at the trusted proxy. Avoid logging preview query strings. Playback depends on browser fetch metadata, range requests and a separate frame origin. Avoid adding a blanket frame denial to playback hosts.
-- Sign in with a test account, capture an authorised page, match a fictional résumé, edit, publish, and open the result in a signed-out browser. Check both the HTTPS portfolio and its separate playback frame. A completed real match consumes one Studio credit and may incur provider charges. Check monthly usage, reload the editor and unpublish the test site.
+- Sign in with a test account and open a listed template. Starting a draft costs one credit. Edit text manually, publish, then open the result in a signed-out browser. Check both the HTTPS portfolio and its separate playback frame. If OpenAI is configured, try importing a fictional résumé and review the suggestions. Extraction may incur provider charges. Check monthly usage, reload the editor and unpublish the test site.
 - Monitor disk space, memory, failed jobs, service restarts and `journalctl -u normie.service`. Account recovery is manual. There is no built-in password reset. Test a backup restore before inviting users.
 
 ## Updates and rollback

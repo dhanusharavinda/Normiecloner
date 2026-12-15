@@ -5,7 +5,7 @@ import { createStudio } from './studio.mjs'
 
 // Only this listener belongs behind the TLS proxy. The ZIP builder stays private.
 const config = hostedConfig()
-const studio = createStudio({ ...config, curatedOnly: true })
+const studio = createStudio({ ...config, curatedOnly: true, capturedOnly: true })
 // Complete minification once before opening the production listener.
 await studio.warm()
 const server = createServer({ requestTimeout: 120000, headersTimeout: 10000 }, studio)
@@ -17,7 +17,7 @@ server.on('error', (err) => {
 })
 server.listen(config.port, '127.0.0.1', () => {
   console.log('Portfolio studio listening on 127.0.0.1:' + config.port)
-  if (!config.domain) console.warn('Templates only. Configure NORMIE_SITES_DOMAIN to enable URL captures.')
+  if (!config.domain) console.warn('Set NORMIE_SITES_DOMAIN to enable captured templates.')
   if (!studio.ready()) console.warn('Studio is not ready. Check the AI provider and data directory.')
 })
 
