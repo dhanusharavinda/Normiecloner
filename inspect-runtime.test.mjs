@@ -81,6 +81,52 @@ async function open(t) {
   return { page, frame, paint, layers, id }
 }
 
+test('portfolio cards use each project once and keep service copy out of the news ticker', async (t) => {
+  const { frame, paint } = await open(t)
+  // Late content must arrive in design mode, even when a busy browser
+  // runs the mutation observer before the next test message.
+  await paint({ designOnly: true })
+  await frame().evaluate(() => {
+    const wrapper = document.createElement('div')
+    wrapper.id = 'agency'
+    const work =
+      '<article class="Works__item"><span class="Works__item_date">Year</span><a class="Works__item_title_link">Title</a><p class="Works__item_title_ja">Body</p></article>'
+    const service =
+      '<article class="Service__item"><span class="Service__item_title">Service</span><p class="Service__item_description">About</p></article>'
+    wrapper.innerHTML =
+      '<canvas id="gl-canvas"></canvas><div><a class="News__newsLink">Original</a></div><div class="Works__list">' +
+      work.repeat(8) +
+      '</div><div class="Service__list">' +
+      service.repeat(5) +
+      '</div>'
+    document.body.append(wrapper)
+  })
+  const fields = {
+    name: 'Morgan',
+    headline: 'Design for print',
+    skills: 'Lettering and typography',
+    experience: 'Local studio',
+    title1: 'North',
+    body1: 'Exhibition identity',
+    title2: 'South',
+    body2: 'Magazine cover',
+  }
+  await paint({ fields, designOnly: true })
+  assert.equal(await frame().locator('.News__newsLink').textContent(), 'Original')
+  await paint({ fields })
+  assert.deepEqual(await frame().locator('.Works__item:visible .Works__item_title_link').allTextContents(), [
+    'North',
+    'South',
+  ])
+  assert.deepEqual(
+    await frame().locator('.Service__item:visible .Service__item_description').allTextContents(),
+    [fields.skills, fields.experience],
+  )
+  await paint({ fields: { ...fields, title2: '' } })
+  assert.equal(await frame().locator('.Works__item:visible').count(), 1)
+  assert.equal(await frame().locator('.News__newsLink').textContent(), fields.headline)
+})
+
 test('multi-row animated headings preserve words, nested typography and original glyphs on reset', async (t) => {
   const { page, frame, paint } = await open(t)
   await frame().evaluate(() => {
@@ -186,6 +232,191 @@ test('inspector preserves mapped headings, edits late content, orders sections, 
   assert.equal(await frame().locator('p').textContent(), 'Literal <script> test')
   assert.equal(await frame().locator('video').isVisible(), false)
   assert.equal(await page.evaluate(() => window.layers), undefined)
+})
+
+test('container labels, nested controls and inline dimensions are independently editable and reversible', async (t) => {
+  const { page, frame, paint } = await open(t)
+  await frame().evaluate(() => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<article style="display:block!important;column-gap:5px!important">Selected work <h2>Independent heading</h2>' +
+        '<div>By <span style="display:inline!important;border-top-style:dashed!important;transform:translateY(3px)">Author</span></div>' +
+        '<a href="#target"><span role="button">Details</span></a><button aria-label="Next"></button></article>',
+    )
+  })
+  await page.waitForFunction(() => window.layers.some((s) => s.tag === 'article'))
+  const rows = await page.evaluate(() => window.layers)
+  const article = rows.find((row) => row.tag === 'article')
+  const by = rows.find((row) => row.text === 'By')
+  const author = rows.find((row) => row.text === 'Author')
+  const button = rows.find((row) => row.label === 'Next')
+  const nested = rows.find((row) => row.text === 'Details' && row.tag === 'span')
+  assert.equal(article.ownText, true)
+  assert.equal(article.text, 'Selected work')
+  assert.equal(by.ownText, true)
+  assert.equal(author.parent, by.id)
+  await frame().locator('article a span').click()
+  await page.waitForFunction((id) => messages.some((m) => m.normie === 'select' && m.id === id), nested.id)
+  const group = frame().locator('article')
+  const label = group.locator('div span')
+  const layers = {
+    [article.id]: {
+      text: 'Recent <work>',
+      style: { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '18px' },
+    },
+    [by.id]: { text: 'Design by' },
+    [author.id]: {
+      text: 'Harper',
+      style: {
+        width: '65%',
+        height: '37px',
+        minWidth: '100px',
+        maxHeight: '34px',
+        borderWidth: '2px',
+        scale: '85%',
+        rotate: '14deg',
+        overflow: 'hidden',
+        alignSelf: 'center',
+        aspectRatio: '4 / 3',
+      },
+    },
+    [button.id]: { text: 'Continue' },
+  }
+  await paint({ layers })
+  assert.equal(await group.evaluate((el) => el.firstChild.data), 'Recent <work> ')
+  assert.equal(await group.locator('h2').textContent(), 'Independent heading')
+  assert.equal(await group.locator('div').textContent(), 'Design by Harper')
+  assert.equal(await group.locator('button').textContent(), 'Continue')
+  assert.deepEqual(await group.evaluate((el) => [getComputedStyle(el).display, el.style.gap]), [
+    'grid',
+    '18px',
+  ])
+  assert.deepEqual(
+    await label.evaluate((el) => {
+      const s = el.style
+      return [
+        s.display,
+        s.width,
+        s.minWidth,
+        el.clientHeight,
+        s.borderTopStyle,
+        s.borderRightStyle,
+        s.scale,
+        s.rotate,
+        s.overflow,
+        s.alignSelf,
+        s.aspectRatio,
+        s.transform,
+      ]
+    }),
+    [
+      'inline-block',
+      '65%',
+      '100px',
+      34,
+      'dashed',
+      'solid',
+      '0.85',
+      '14deg',
+      'hidden',
+      'center',
+      '4 / 3',
+      'translateY(3px)',
+    ],
+  )
+  await paint({ layers: { ...layers, [article.id]: { style: { flexWrap: 'wrap' } } } })
+  assert.equal(await group.evaluate((el) => el.style.display), 'flex')
+  await paint({ layers: { ...layers, [article.id]: { style: { display: 'block', flexDirection: 'row' } } } })
+  assert.equal(await group.evaluate((el) => el.style.display), 'block')
+  await paint()
+  assert.equal(await group.evaluate((el) => el.firstChild.data), 'Selected work ')
+  assert.equal(await group.locator('button').evaluate((el) => el.childNodes.length), 0)
+  assert.equal(await group.locator('div').textContent(), 'By Author')
+  assert.deepEqual(
+    await label.evaluate((el) => [
+      el.style.display,
+      el.style.getPropertyPriority('display'),
+      el.style.borderTopStyle,
+      el.style.borderRightStyle,
+      el.style.width,
+    ]),
+    ['inline', 'important', 'dashed', '', ''],
+  )
+  assert.deepEqual(
+    await group.evaluate((el) => [
+      el.style.rowGap,
+      el.style.columnGap,
+      el.style.getPropertyPriority('column-gap'),
+    ]),
+    ['', '5px', 'important'],
+  )
+})
+
+test('background fit, position and a direct section label apply to published layers without disturbing child elements', async (t) => {
+  const { page, frame, paint } = await open(t)
+  await frame().evaluate(() => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<section style="background:url(/art.jpg) 30% 20% / 180px repeat-x">Archive <a href="#target">Open</a></section>' +
+        '<svg viewBox="0 0 80 80"><rect width="80" height="80"/></svg>',
+    )
+  })
+  await page.waitForFunction(() => window.layers.some((s) => s.background))
+  const section = await page.evaluate(() => window.layers.find((s) => s.background))
+  const svg = await page.evaluate(() => window.layers.find((s) => s.tag === 'svg'))
+  const jpeg = await frame().evaluate(() => document.createElement('canvas').toDataURL('image/jpeg'))
+  const target = frame().locator('body>section')
+  const css = () =>
+    target.evaluate((el) => [el.style.backgroundSize, el.style.backgroundRepeat, el.style.backgroundPosition])
+  const initial = await css()
+  await paint({
+    editing: false,
+    inspect: false,
+    layers: {
+      [section.id]: { text: 'Gallery', style: { objectFit: 'cover', objectPosition: 'bottom' } },
+      [svg.id]: { image: jpeg, style: { objectFit: 'contain', objectPosition: 'right' } },
+    },
+  })
+  assert.equal(await target.textContent(), 'Gallery Open')
+  assert.deepEqual(await css(), ['cover', 'no-repeat', 'center bottom'])
+  assert.equal(await frame().locator('svg image').getAttribute('preserveAspectRatio'), 'xMaxYMid meet')
+  await paint()
+  assert.equal(await frame().locator('svg image').count(), 0)
+  assert.equal(await target.textContent(), 'Archive Open')
+  assert.deepEqual(await css(), initial)
+})
+
+test('new layers stay clickable past the navigator cap and wrapped button text follows type edits', async (t) => {
+  const { page, frame, paint } = await open(t)
+  await frame().evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<p>Copy</p>'.repeat(800))
+  })
+  await page.waitForFunction(() => window.layers.length === 750)
+  await frame().evaluate(async () => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<section aria-label="Late group"><button><span style="font-size:11px">New detail</span></button></section>',
+    )
+    await Promise.resolve()
+    document.querySelector('button').click()
+  })
+  await page.waitForFunction(() => messages.some((m) => m.normie === 'select'))
+  const { rows, selected } = await page.evaluate(() => ({
+    rows: layers,
+    selected: messages.find((m) => m.normie === 'select').id,
+  }))
+  assert.equal(rows.length, 750)
+  const button = rows.find((row) => row.id === selected)
+  assert.equal(button.text, 'New detail')
+  assert.equal(rows.find((row) => row.id === button.parent).label, 'Late group')
+  const size = () =>
+    frame()
+      .locator('button span')
+      .evaluate((el) => getComputedStyle(el).fontSize)
+  await paint({ layers: { [button.id]: { style: { fontSize: '32px' } } } })
+  assert.equal(await size(), '32px')
+  await paint()
+  assert.equal(await size(), '11px')
 })
 
 test('video, poster, canvas and unmapped photos can be replaced, hidden and restored', async (t) => {

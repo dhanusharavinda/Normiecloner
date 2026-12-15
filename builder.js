@@ -24,7 +24,7 @@ const glyph = (id) => {
 const json = async (path, opts) => {
   const r = await fetch(path, opts)
   const data = await r.json()
-  if (data.error) throw Error(data.error)
+  if (data.error) throw Object.assign(Error(data.error), { status: r.status })
   if (!r.ok) throw Error('Cannot reach local builder')
   return data
 }
@@ -81,12 +81,13 @@ function rows(lib = false) {
       label = el('span', null, 'label'),
       icon = el('span', null, 'mini'),
       dl = el('a', null, 'mini')
-    a.href = '/result?file=' + encodeURIComponent(item.file)
+    const file = encodeURIComponent(item.file)
+    a.href = '/result?file=' + file
     icon.append(glyph('folder'))
     const q = item.quality
     label.append(
       el('strong', title(item)),
-      el('small', item.pages ? item.pages + ' page' + (item.pages === 1 ? '' : 's') : '—', 'pages'),
+      el('small', item.pages ? item.pages + ' page' + (item.pages === 1 ? '' : 's') : '', 'pages'),
       el(
         'small',
         q ? (q.review ? 'Review' : 'Checked') : 'Saved',
@@ -96,9 +97,20 @@ function rows(lib = false) {
     )
     a.append(icon, label)
     a.title = item.file
+    const actions = el('div', null, 'entryActions')
+    const preview = el('a', 'Preview')
+    preview.href = a.href + '&preview=1'
+    preview.title = 'Preview ' + title(item)
+    actions.append(preview)
+    if (item.mode === 'interactive') {
+      const edit = el('a', 'Edit', 'editDesign')
+      edit.href = '/studio?clone=' + file + '&edit=1'
+      edit.title = 'Edit ' + title(item)
+      actions.append(edit)
+    }
     link(dl, item)
     dl.append(glyph('down'))
-    row.append(a, el('span', size(item.bytes)), dl)
+    row.append(a, el('span', size(item.bytes)), actions, dl)
     $('list').append(row)
   }
 }
@@ -115,7 +127,8 @@ function reveal(item, fresh = false) {
   link($('get'), item)
   link($('fastDownload'), item)
   $('useClone').href = '/studio?clone=' + encodeURIComponent(item.file)
-  $('useClone').hidden = item.mode !== 'interactive'
+  $('editDesign').href = $('useClone').href + '&edit=1'
+  $('editDesign').hidden = $('useClone').hidden = item.mode !== 'interactive'
   startStudio(item, fresh)
   $('filename').replaceChildren(document.createTextNode(item.file + ' '), el('b', '· ' + size(item.bytes)))
   const facts = []

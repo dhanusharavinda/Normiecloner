@@ -18,9 +18,9 @@ function clientAddress(req) {
   return proxy && typeof address === 'string' && isIP(address) ? address : peer || 'unknown'
 }
 
-export function createAuth(db, { hosted }) {
+export function createAuth(db, { hosted, qa = false }) {
   const attempts = new Map()
-  const cookie = hosted ? '__Host-normie_session' : 'normie_local'
+  const cookie = hosted ? '__Host-normie_session' : qa ? 'normie_qa' : 'normie_local'
   const lifetime = (hosted ? 30 : 365) * 86400
   db.exec(
     'CREATE TABLE IF NOT EXISTS studio_accounts (' +

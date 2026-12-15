@@ -9,6 +9,7 @@ import mime from 'mime-types'
 import { linkPage } from './playback-assets.mjs'
 import { repairElementorMotion } from './elementor-motion.mjs'
 import { repairStiffScroll } from './scroll-compat.mjs'
+import { savedSceneStill } from './saved-scene.mjs'
 
 const sessions = new Map()
 let pending = 0
@@ -36,11 +37,19 @@ export async function saveRenderedPages(base, pages, put) {
 const sourceFile =
   /^(?:(?:components|pages)\/[\w./-]+\.(?:jsx?|tsx?)|public\/__capture\/page-\d+\.html|(?:next|postcss)\.config\.mjs|(?:package|capture|quality)\.json|styles\.css|TOUR\.md|public\/(?:index|page-\d+)\.css)$/
 async function read(s, name, limit) {
+  return (await readBytes(s, name, limit)).toString('utf8')
+}
+async function readBytes(s, name, limit) {
   const entry = s.entries.get(name)
   if (!entry || entry.uncompressedSize > limit) throw Error('File too large or missing')
   const chunks = []
-  for await (const data of await s.zip.openReadStreamPromise(entry)) chunks.push(data)
-  return Buffer.concat(chunks).toString('utf8')
+  let length = 0
+  for await (const data of await s.zip.openReadStreamPromise(entry)) {
+    length += data.length
+    if (length > limit) throw Error('File too large')
+    chunks.push(data)
+  }
+  return Buffer.concat(chunks)
 }
 function partial(range, length) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(range)
@@ -239,6 +248,13 @@ async function open(file, parent, portfolio) {
         s.repaired = s.stiffScroll = true
       }
     }
+    if (s.interactive && s.routes.get('/') === 'public/__capture/page-1.html') {
+      const still = await savedSceneStill(s.entries, s.routes, (name, limit) => readBytes(s, name, limit))
+      if (still) {
+        s.linked.set(s.routes.get('/'), still)
+        s.still = true
+      }
+    }
     s.code = [...s.entries.keys()].filter((name) => sourceFile.test(name)).sort()
     if (portfolio) {
       if (!s.interactive || !s.pages.length) throw Error('Missing interactive capture')
@@ -277,6 +293,7 @@ async function open(file, parent, portfolio) {
       repaired: !!s.repaired,
       elementorMotion: !!s.elementorMotion,
       stiffScroll: !!s.stiffScroll,
+      ...(s.still ? { still: true } : {}),
     }
   } catch (error) {
     s.close()

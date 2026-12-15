@@ -68,9 +68,11 @@ export function bombayVisuals(assets = {}) {
       case 'I LOVE GRAPHIC DESIGN':
         return 'headline'
       case 'CREATIVE DIRECTOR':
-      case 'VISUAL DESIGNER':
-      case 'VISUAL STORYTELLER':
         return 'role'
+      case 'VISUAL DESIGNER':
+        return 'focus1'
+      case 'VISUAL STORYTELLER':
+        return 'focus2'
       case 'ARE YOU READY TO BE A BOMBAY DREAMER?':
         return 'contact'
       case 'WEBSITE MADE BY ATHARV KHATRI.':
@@ -156,12 +158,16 @@ export function bombayVisuals(assets = {}) {
       })
     })
     document.documentElement.toggleAttribute('data-normie-projects', !!active)
-    for (const el of all('.framer-1eu9cvv p:has(strong)')) {
-      const key = fields.experience ? 'experience' : 'bio'
-      field(el, key)
-      write(el.firstChild, fields[key] || '')
-      write(el.querySelector('strong').firstChild, '')
-      write(el.lastChild, '')
+    for (const section of all('.framer-1eu9cvv')) {
+      const entries = ['experience', 'education'].filter((key) => fields[key])
+      all('p:has(strong)', section).forEach((el, i) => {
+        const key = entries[i]
+        field(el, key || 'experience')
+        el.hidden = !key
+        write(el.firstChild, key ? fields[key] : '')
+        write(el.querySelector('strong').firstChild, '')
+        if (el.lastChild !== el.firstChild) write(el.lastChild, '')
+      })
     }
     const skills = (fields.skills || '')
       .split(/[,\n]+/)
@@ -258,11 +264,16 @@ export function bombayVisuals(assets = {}) {
     const name = (fields.name || '').trim().replace(/\s+/g, ' ')
     const [first, ...rest] = name.split(' ')
     const last = rest.join(' ')
+    const focus = [...new Set((fields.skills || '').split(/[,;\n]+/).map((s) => s.trim()))].filter(
+      (s) => s && s.length <= 30 && s !== fields.role && s !== fields.headline,
+    )
     const values = {
       first,
       last,
       name,
-      role: fields.role || fields.headline || '',
+      role: fields.role || '',
+      focus1: focus[0] || '',
+      focus2: focus[1] || '',
       headline: fields.headline || fields.role || '',
       contact: name ? 'Get in touch with ' + name : 'Get in touch',
       email: fields.email || '',
@@ -280,7 +291,10 @@ export function bombayVisuals(assets = {}) {
         if (!slot) continue
         slots.set(el, slot)
       }
-      field(el, ['headline', 'role', 'email'].includes(slot) ? slot : 'name')
+      field(
+        el,
+        slot.startsWith('focus') ? 'skills' : ['headline', 'role', 'email'].includes(slot) ? slot : 'name',
+      )
       write(el.firstChild, slot === 'email' ? values.email : values[slot].toUpperCase())
     }
     const bio = (fields.bio || '').replace(/\s+/g, ' ').trim().toUpperCase()

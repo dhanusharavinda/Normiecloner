@@ -21,6 +21,50 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
   const added = new Map()
   const extra = new WeakSet()
   const proxies = new WeakMap()
+  // A section can have a label outside any child element. Keep that label
+  // separate so editing it never overwrites a card, link or animation.
+  const owned = new WeakMap()
+  function direct(el) {
+    const text = []
+    let count = 0
+    for (let node = el.firstChild; node && count++ < 500; node = node.nextSibling) {
+      if (node.nodeType === 3 && /\S/.test(node.data)) text.push(node)
+    }
+    return text
+  }
+  function writeOwn(el, value) {
+    let runs = owned.get(el)
+    if (!runs || runs.some(({ node }) => node.parentElement !== el)) {
+      runs = direct(el).map((node) => {
+        const text = node.data
+        return {
+          node,
+          text,
+          prefix: text.slice(0, text.length - text.trimStart().length),
+          suffix: text.slice(text.trimEnd().length),
+        }
+      })
+      if (!runs.length) {
+        const node = document.createTextNode('')
+        el.append(node)
+        runs.push({ node, text: null, prefix: '', suffix: '' })
+      }
+      owned.set(el, runs)
+    }
+    for (const [i, { node, prefix, suffix }] of runs.entries()) {
+      const next = i === 0 ? prefix + value + suffix : ''
+      if (node.data !== next) node.data = next
+    }
+  }
+  function restoreOwn(el) {
+    if (!owned.has(el)) return restore(el)
+    for (const { node, text } of owned.get(el)) {
+      if (node.parentElement !== el) continue
+      if (text == null) node.remove()
+      else node.data = text
+    }
+    owned.delete(el)
+  }
   // Keep the text displayed in the navigator separate from script contents,
   // form input and large serialized framework payloads in the captured HTML.
   function copy(el, limit = 2000) {
@@ -29,7 +73,7 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
     let value = '',
       count = 0
     for (let n = walker.nextNode(); n && value.length < limit && count++ < 500; n = walker.nextNode()) {
-      if (!n.parentElement.closest(skip)) value += n.data.slice(0, limit - value.length)
+      if (!n.parentElement.closest(skip + ',svg')) value += n.data.slice(0, limit - value.length)
     }
     return clean(value, limit)
   }
@@ -55,6 +99,15 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
   function describe(el, slot) {
     const tag = el.localName
     let kind = slot?.kind
+    const heading = el.matches('h1,h2,h3,h4,h5,h6,[role=heading]')
+    const directText =
+      !added.has(ids.get(el)) &&
+      (!slot || kind === 'image') &&
+      !heading &&
+      !el.matches('svg,video,img,object,iframe,canvas,embed,[data-normie-field]')
+        ? direct(el)
+        : []
+    const mixed = directText.length && !!el.firstElementChild
     if (!kind) {
       if (tag === 'video') kind = 'video'
       else if (tag === 'canvas') kind = 'canvas'
@@ -65,7 +118,8 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
         kind = 'section'
       else if (
         el.matches('h1,h2,h3,h4,h5,h6,button,p,label,blockquote,figcaption,[role=heading]') ||
-        Array.prototype.some.call(el.childNodes, (n) => n.nodeType === 3 && n.data.trim())
+        (directText.length && !mixed) ||
+        el.hasAttribute('data-normie-field')
       )
         kind = 'text'
       else kind = /url\(/i.test(getComputedStyle(el).backgroundImage) ? 'image' : 'group'
@@ -77,11 +131,32 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
         el.title,
     )
     const detail = { kind, tag, label }
+    if (
+      !el.matches('img,svg,video,canvas,object,embed,iframe') &&
+      (kind === 'image' || (kind !== 'group' && /url\(/i.test(getComputedStyle(el).backgroundImage)))
+    )
+      detail.background = true
     if (kind === 'video')
       Object.assign(detail, { controls: el.controls, autoplay: el.autoplay, muted: el.muted, loop: el.loop })
-    if (kind === 'text' || kind === 'link' || (kind === 'section' && el.hasAttribute('data-normie-added'))) {
+    if (directText.length && (mixed || kind === 'section' || kind === 'image')) {
+      detail.ownText = true
+      detail.text = clean(directText.map((node) => node.data.slice(0, 2000)).join(' '), 2000)
+      detail.label ||= clean(detail.text)
+    } else if (
+      kind === 'text' ||
+      kind === 'link' ||
+      (kind === 'section' && el.hasAttribute('data-normie-added'))
+    ) {
       detail.text = slot?.text ? clean(slot.text, 2000) : copy(el)
       detail.label ||= clean(detail.text)
+      if (
+        !slot &&
+        !el.hasAttribute('data-normie-field') &&
+        (!detail.text || el.querySelector('h1,h2,h3,h4,h5,h6,article,form,canvas,video'))
+      ) {
+        detail.ownText = true
+        detail.text = ''
+      }
     }
     if (kind === 'group' || kind === 'section') {
       const name = (el.id + ' ' + el.getAttribute('class')).match(
@@ -127,7 +202,9 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
           inline &&
           !slot &&
           !el.hasAttribute('data-normie-field') &&
-          el.matches('span,b,i,em,strong,div,u,small')
+          !el.hasAttribute('role') &&
+          el.matches('span,b,i,em,strong,div,u,small') &&
+          !/url\(/i.test(el.firstChild ? el.style.backgroundImage : getComputedStyle(el).backgroundImage)
         ) {
           visit(el, parentId, path, depth + 1, true)
           continue
@@ -158,7 +235,8 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
             id,
             path,
             depth + 1,
-            info.kind === 'text' || (info.kind === 'link' && !el.querySelector('h1,h2,h3,h4,p,article')),
+            !info.ownText &&
+              (info.kind === 'text' || (info.kind === 'link' && !el.querySelector('h1,h2,h3,h4,p,article'))),
           )
       }
     }
@@ -268,11 +346,26 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
   }
 
   const allowed = new Set(
-    'color backgroundColor fontSize fontWeight fontFamily fontStyle textAlign textTransform lineHeight letterSpacing width height maxWidth minHeight marginTop marginBottom marginLeft marginRight paddingTop paddingBottom paddingLeft paddingRight borderRadius borderWidth borderStyle borderColor objectFit objectPosition opacity gap display flexDirection justifyContent alignItems gridTemplateColumns boxShadow animationPlayState'.split(
+    'color backgroundColor fontSize fontWeight fontFamily fontStyle textAlign textTransform lineHeight letterSpacing width height maxWidth minWidth minHeight maxHeight marginTop marginBottom marginLeft marginRight paddingTop paddingBottom paddingLeft paddingRight borderRadius borderWidth borderStyle borderColor objectFit objectPosition opacity gap display flexDirection flexWrap justifyContent alignItems alignSelf gridTemplateColumns boxShadow animationPlayState scale rotate overflow aspectRatio'.split(
       ' ',
     ),
   )
   const styles = new WeakMap()
+  const sides = ['top', 'right', 'bottom', 'left']
+  const needsBox = [
+    'width',
+    'height',
+    'min-width',
+    'min-height',
+    'max-width',
+    'max-height',
+    'aspect-ratio',
+    'scale',
+    'rotate',
+    'margin-top',
+    'margin-bottom',
+  ]
+  const replaced = 'img,video,audio,svg,canvas,iframe,object,embed'
   // A page may rewrite inline styles every animation frame. Wake up only if
   // one of the properties the user actually edited has changed.
   const watch = new MutationObserver((records) => {
@@ -294,7 +387,14 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
       active.add(prop)
       const css = el.style
       if (!saved.has(prop))
-        saved.set(prop, { original: css.getPropertyValue(prop), priority: css.getPropertyPriority(prop) })
+        saved.set(prop, {
+          original: css.getPropertyValue(prop),
+          priority: css.getPropertyPriority(prop),
+          computed:
+            prop === 'display' || /^border-.+-style$/.test(prop)
+              ? getComputedStyle(el).getPropertyValue(prop)
+              : undefined,
+        })
       const state = saved.get(prop)
       if (
         state.value !== value ||
@@ -315,10 +415,56 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
         (hidden && key === 'display')
       )
         continue
-      set(
-        key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()),
-        value,
-      )
+      const prop = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())
+      // Saving longhands separately preserves mixed source values and !important
+      // priorities when a slider or a whole layer is reset.
+      if (['border-width', 'border-style', 'border-color'].includes(prop)) {
+        for (const side of sides) set('border-' + side + prop.slice(6), value)
+      } else if (prop === 'border-radius') {
+        for (const corner of ['top-left', 'top-right', 'bottom-left', 'bottom-right'])
+          set('border-' + corner + '-radius', value)
+      } else if (prop === 'gap') {
+        set('row-gap', value)
+        set('column-gap', value)
+      } else if (prop === 'overflow') {
+        set('overflow-x', value)
+        set('overflow-y', value)
+      } else if (prop === 'object-fit' && !el.matches(replaced)) {
+        const fit = {
+          cover: 'cover',
+          contain: 'contain',
+          fill: '100% 100%',
+          none: 'auto',
+          'scale-down': 'contain',
+        }
+        if (Object.hasOwn(fit, value)) {
+          set('background-size', fit[value])
+          set('background-repeat', 'no-repeat')
+        }
+      } else if (prop === 'object-position' && !el.matches(replaced)) {
+        set('background-position-x', ['left', 'right'].includes(value) ? value : 'center')
+        set('background-position-y', ['top', 'bottom'].includes(value) ? value : 'center')
+      } else set(prop, value)
+    }
+    const original = (prop) => saved.get(prop)?.computed ?? getComputedStyle(el).getPropertyValue(prop)
+    if (!hidden && !active.has('display')) {
+      if (active.has('grid-template-columns')) set('display', 'grid')
+      else if (active.has('flex-direction') || active.has('flex-wrap')) set('display', 'flex')
+      else if (needsBox.some((p) => active.has(p)) && !el.matches(replaced)) {
+        const display = original('display')
+        if (display === 'inline') set('display', 'inline-block')
+        if (display === 'contents') set('display', 'block')
+      }
+    }
+    if (
+      active.has('border-top-width') &&
+      !active.has('border-top-style') &&
+      parseFloat(values.borderWidth) > 0
+    ) {
+      for (const side of sides) {
+        const prop = 'border-' + side + '-style'
+        if (['none', 'hidden'].includes(original(prop))) set(prop, 'solid')
+      }
     }
     if (hidden) set('display', 'none')
     for (const [prop, s] of saved) {
@@ -460,7 +606,7 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
   function before(data) {
     watch.disconnect()
     for (const [id, { el, changes }] of previous) {
-      if (typeof changes.text === 'string' && typeof data.layers?.[id]?.text !== 'string') restore(el)
+      if (typeof changes.text === 'string' && typeof data.layers?.[id]?.text !== 'string') restoreOwn(el)
       if (
         altText.has(el) &&
         (typeof data.layers?.[id]?.alt !== 'string' ||
@@ -490,12 +636,18 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
     }
     hide(target, hidden)
     style(target, opts.style, hidden)
-    // Animated headings often set their own type on each word or letter.
-    // Apply just the chosen properties to wrappers with no layer of their own.
-    if (el.matches('h1,h2,h3,h4,h5,h6,[role=heading]') && (opts.style || previous.get(id)?.changes.style)) {
+    // Animated headings and buttons often set their own type on each word
+    // or letter. Stop at independently selectable descendants.
+    if (
+      (kind === 'text' || kind === 'link') &&
+      typography.some((key) => opts.style?.[key] || previous.get(id)?.changes.style?.[key])
+    ) {
       const inherit = Object.fromEntries(typography.filter((k) => opts.style?.[k]).map((k) => [k, 'inherit']))
+      const wrappers = new Set([el])
       for (const child of Array.from(el.querySelectorAll('div,span,b,strong,i,em,small,u')).slice(0, 500)) {
-        if (!reverse.has(child)) style(child, inherit, false)
+        if (reverse.has(child) || !wrappers.has(child.parentElement)) continue
+        wrappers.add(child)
+        style(child, inherit, false)
       }
     }
     if (target.localName === 'video') video(target, opts, image)
@@ -505,6 +657,16 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
     } else if (!id.startsWith('e') || kind !== 'image') {
       if (opts.image || previous.get(id)?.changes.image) showImage(el, '', f, opts.image)
     }
+    if (el.localName === 'svg' && el.hasAttribute('data-normie-vector')) {
+      const photo = el.querySelector(':scope > image[data-normie-layer]')
+      const pos = opts.style?.objectPosition
+      const fit = opts.style?.objectFit
+      const x = pos === 'left' ? 'Min' : pos === 'right' ? 'Max' : 'Mid'
+      const y = pos === 'top' ? 'Min' : pos === 'bottom' ? 'Max' : 'Mid'
+      const mode = fit === 'contain' || fit === 'scale-down' ? 'meet' : 'slice'
+      if (photo)
+        setAttr(photo, 'preserveAspectRatio', fit === 'fill' ? 'none' : 'x' + x + 'Y' + y + ' ' + mode)
+    }
     if (el.localName === 'img' && typeof opts.alt === 'string') {
       if (!altText.has(el)) altText.set(el, el.getAttribute('alt'))
       setAttr(el, 'alt', opts.alt)
@@ -512,7 +674,8 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
     if (typeof opts.text === 'string') {
       if (added.has(id)) {
         if (el.textContent !== opts.text) el.textContent = opts.text
-      } else if (kind === 'text' || kind === 'link') write(el, opts.text)
+      } else if (info.ownText) writeOwn(el, opts.text)
+      else if (kind === 'text' || kind === 'link') write(el, opts.text)
     }
     const attrs = []
     if (styles.has(target)) attrs.push('style')
@@ -663,7 +826,13 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
         // text later. Keep the first meaningful label through animation.
         const el = record.target.nodeType === 1 ? record.target : record.target.parentElement
         const info = originals.get(el)
-        if (info && !info.text && ['group', 'text', 'link'].includes(info.kind) && copy(el, 90)) {
+        if (
+          info &&
+          !info.text &&
+          !owned.has(el) &&
+          (['group', 'text', 'link'].includes(info.kind) || info.kind === 'section' || info.background) &&
+          direct(el).length
+        ) {
           originals.delete(el)
           dirty = true
         }
@@ -674,6 +843,10 @@ export function installInspector({ parentOrigin, nodes, schedule, write, restore
       if (current?.editing && current.inspect) highlight(element(id))
     },
     click(e) {
+      if (dirty && current?.editing && current.inspect) {
+        scan()
+        announce()
+      }
       const id = pick(e)
       if (!id) return false
       e.preventDefault()

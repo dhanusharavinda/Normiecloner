@@ -148,6 +148,65 @@ test('structural paths resolve animated headings, SVG branding and hidden card c
   assert.deepEqual(replay, ['First caption', 'Updated'])
 })
 
+test('links captions and media to their own card, without using controls or hidden labels as context', async (t) => {
+  const file = await fixture(
+    t,
+    '<header><a href="/">Avery</a><nav><a href="#projects">Projects</a></nav></header>' +
+      '<section id="projects"><h2>Selected projects</h2>' +
+      ['Bridge', 'Harbour']
+        .map(
+          (title) =>
+            '<article><img width="80" height="70" alt="Cover" data-lazy-src="preview.png">' +
+            '<header><h3>' +
+            title +
+            '</h3></header><div><p>Design and code</p><a href="/detail">Details</a></div></article>',
+        )
+        .join('') +
+      '<button>Mute</button></section>' +
+      '<section><h2 style="opacity:0">Hidden heading</h2><p>Visible caption</p></section>' +
+      '<section><h2>https://unrelated.example/private</h2><p>Additional caption</p></section>' +
+      '<section><h2>Early work</h2><p>First line</p><h2>Latest work</h2><p>Second line</p></section>' +
+      '<section><h2>Other projects</h2><div class="grid">' +
+      ['Seats', 'Archives']
+        .map((title) => '<div><h3>' + title + '</h3><span>Project role</span></div>')
+        .join('') +
+      '</div></section>',
+  )
+  const { elements } = await analyzeClone(file)
+  const get = (text) => elements.find((e) => e.text === text)
+  assert.equal(get('Avery').control, undefined)
+  assert.equal(get('Projects').control, true)
+  assert.equal(get('Mute').control, true)
+  for (const [i, title] of ['Bridge', 'Harbour'].entries()) {
+    const heading = get(title)
+    assert.ok(heading.group > 0)
+    assert.equal(heading.section, 'projects')
+    assert.equal(heading.context, 'Selected projects')
+    assert.equal(heading.groupIndex, i + 1)
+    const group = elements.filter((e) => e.group === heading.group && e !== heading)
+    assert.deepEqual(
+      group.map((e) => e.text),
+      ['Cover', 'Design and code', 'Details'],
+    )
+    assert.ok(group.every((e) => e.context === title && e.groupIndex === i + 1 && !e.control))
+  }
+  assert.notEqual(get('Bridge').group, get('Harbour').group)
+  assert.ok(get('Bridge').collection > 0)
+  assert.equal(get('Bridge').collection, get('Harbour').collection)
+  assert.notEqual(get('Bridge').collection, get('Seats').collection)
+  assert.equal(get('Visible caption').context, undefined)
+  assert.equal(get('Additional caption').context, undefined)
+  assert.equal(get('First line').context, 'Early work')
+  assert.equal(get('Second line').context, 'Latest work')
+  assert.deepEqual(
+    elements.filter((e) => e.text === 'Project role').map((e) => [e.context, e.groupIndex]),
+    [
+      ['Seats', 1],
+      ['Archives', 2],
+    ],
+  )
+})
+
 test('refuses failed builds and stale failures that replay only a single short label', async (t) => {
   for (const summary of [
     { build: 'failed' },

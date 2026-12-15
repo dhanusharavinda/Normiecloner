@@ -22,7 +22,7 @@ function response(path, mime, body, headers = {}) {
 }
 
 test('scene dependencies stay in approved paths and preserve Next asset isolation', async () => {
-  for (const ext of ['frag', 'glsl', 'vert', 'wgsl', 'basis', 'ktx', 'exr', 'drc']) {
+  for (const ext of ['frag', 'glsl', 'vert', 'wgsl', 'basis', 'ktx', 'exr', 'drc', 'vrm']) {
     const path = '/models/part.' + ext
     assert.equal(localPath(origin + path, origin), path)
     assert.equal(reservedPath(origin + '/api/media' + path, origin), null)
@@ -42,6 +42,19 @@ test('scene dependencies stay in approved paths and preserve Next asset isolatio
     manifest.files.map((row) => row.file),
     ['/__source' + shader],
   )
+})
+
+test('VRM avatar requests are saved locally and keep the original model bytes', async () => {
+  const pack = archive()
+  const model = '/vrm/avatar.vrm'
+  const bytes = Buffer.from([103, 108, 84, 70, 2, 0, 0, 0])
+  await pack.record(response('/', 'text/html', '<html><head></head></html>'), 0)
+  await pack.observe(response(model, 'application/octet-stream', bytes), origin)
+  await pack.observe(response('/vrm/error.vrm', 'text/html', 'wrong file'), origin)
+  const files = new Map()
+  pack.write(new Map(), (name, data) => files.set(name, data))
+  assert.deepEqual(files.get('public' + model), bytes)
+  assert.equal(files.has('public/vrm/error.vrm'), false)
 })
 
 test('only observed HTTPS scene files referenced by the document get local CDN paths', async () => {

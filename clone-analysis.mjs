@@ -62,8 +62,12 @@ function measureElements() {
   }
   function sectionOf(element, rect) {
     for (let node = element; node && node !== document.body; node = node.parentElement) {
-      if (node.matches('header,[role=banner]')) return 'header'
-      if (node.matches('footer,address')) return 'contact'
+      // A card can have a local header and footer of its own.
+      if (
+        node.matches('header,[role=banner],footer,address') &&
+        !node.closest('article,li,section,[role=region]')
+      )
+        return node.matches('footer,address') ? 'contact' : 'header'
       const heading = node.matches('section, article, [role=region]') ? node.querySelector('h2,h3') : null
       const label = [
         node.id,
@@ -108,6 +112,9 @@ function measureElements() {
   }))
   const grouped = new WeakSet()
   const headings = 'h1,h2,h3,h4,h5,h6,[role=heading]'
+  const controls =
+    'button,nav,[role=button],[role=navigation],[role=tab],[role=switch],[aria-controls],audio,video'
+  const measured = new Map()
   const excluded = [
     'script,style,noscript,template,form,input,textarea,select,dialog,[hidden],[contenteditable]',
     '[role=progressbar],[role=menu],[role=dialog],[class*="preloader" i],[class*="tweakpane" i]',
@@ -221,7 +228,7 @@ function measureElements() {
     // A project card can be a link containing a title, description and
     // images. Keep those children independently editable.
     if (!image && (!link || !el.querySelector(headings))) grouped.add(el)
-    elements.push({
+    const item = {
       kind,
       tag: el.localName,
       selector,
@@ -237,7 +244,96 @@ function measureElements() {
       background: hex(style.backgroundColor),
       align: ['center', 'right'].includes(style.textAlign) ? style.textAlign : 'left',
       font: font(style.fontFamily),
-    })
+    }
+    if (
+      !logo &&
+      !home &&
+      (el.closest(controls) ||
+        (link && /^#.+/.test(el.getAttribute('href') || '')) ||
+        /^(?:play|pause|mute|unmute|sound (?:on|off)|next slide|previous slide|skip intro|toggle menu)$/i.test(
+          text,
+        ))
+    )
+      item.control = true
+    // Keep references inside this frame. Only already measured, rendered
+    // heading labels may become context. Never export classes, IDs or URLs.
+    const heading =
+      !hidden &&
+      !item.control &&
+      el.matches(headings) &&
+      !el.closest('[aria-hidden=true]') &&
+      !el.querySelector(excluded + ',[aria-hidden=true]') &&
+      !/[<>@]|(?:https?:\/\/|www\.)/i.test(text) &&
+      !Array.from(el.querySelectorAll('*')).some(
+        (child) => !child.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      )
+    measured.set(el, { item, heading })
+    elements.push(item)
+  }
+
+  // Identify repeated cards using the measured DOM, including pictures
+  // before the heading and captions inside extra animation wrappers.
+  const candidates = new Map(),
+    collections = new Map()
+  const sectionRoot = 'section,main,aside,[role=region],[role=main]'
+  for (const [el, data] of measured) {
+    if (data.item.control) continue
+    data.parents = []
+    data.section = el.closest(sectionRoot) || document.body
+    for (let node = el; node && node !== document.body && node !== data.section; node = node.parentElement) {
+      if (!node.matches('article,li,figure,div,a,[role=listitem]')) continue
+      let candidate = candidates.get(node)
+      if (!candidate) {
+        candidate = {
+          node,
+          size: 0,
+          card:
+            node.matches('article,li,figure,[role=listitem]') ||
+            /(?:^|[\s_-])(?:card|project|work-item|case-study)(?:$|[\s_-])/i.test(
+              node.getAttribute('class') || '',
+            ),
+        }
+        candidates.set(node, candidate)
+      }
+      candidate.size++
+      if (data.heading) candidate.heading ??= data.item
+      data.parents.push(candidate)
+    }
+  }
+  for (const group of candidates.values()) {
+    if (group.size < 2 || (!group.card && !group.heading)) continue
+    const parent = group.node.parentElement
+    if (!collections.has(parent)) collections.set(parent, new Map())
+    const byTag = collections.get(parent),
+      tag = group.node.localName + (group.card ? '' : ':' + group.heading.tag)
+    if (!byTag.has(tag)) byTag.set(tag, [])
+    group.peers = byTag.get(tag)
+    group.index = group.peers.push(group)
+  }
+  let nextGroup = 0,
+    nextCollection = 0
+  for (const data of measured.values()) {
+    const { item, parents } = data
+    if (!parents) continue
+    const group =
+      parents.find((g) => g.peers?.length > 1 && g.card) ||
+      parents.find((g) => g.peers?.length > 1) ||
+      parents.find((g) => g.card && g.peers)
+    if (group) {
+      item.group = group.id ??= ++nextGroup
+      item.groupIndex = group.index
+      if (group.peers.length > 1) item.collection = group.peers.id ??= ++nextCollection
+      data.group = group
+    }
+  }
+  const sectionHeads = new Map()
+  for (const { item, group, section, heading } of measured.values()) {
+    if (item.control) continue
+    // Prefer a card's own title, then the preceding section heading.
+    // Do not leak one card title into other cards of the same list.
+    const context = group?.heading && group.heading !== item ? group.heading : sectionHeads.get(section)
+    if (context && context.text !== item.text) item.context = context.text.slice(0, 55)
+    if (heading && !group) sectionHeads.set(section, item)
   }
   if (elements.length <= 100) return elements
   // Keep the first few examples of each shape, including late contact links
@@ -454,13 +550,16 @@ async function inspectArchive(archive) {
     // A warning limited to another page should not make this one harder to edit.
     const priorIssue = issues.some((message) => !/\bpage[ -][2-5]\b/i.test(message))
     const expected = quality.frames?.find((f) => f.name === 'page-1-1440')?.height
-    const scene = quality.canvas || (await frame.evaluate(() => !!document.querySelector('canvas')))
+    const scene =
+      !archive.still && (quality.canvas || (await frame.evaluate(() => !!document.querySelector('canvas'))))
     const delay = scene ? 7500 : 750
     // Keep room for fonts, the entrance transition and the screenshot
     // inside the same 30s sandbox deadline, even for a slow navigation.
     const wait = Math.max(0, Math.min(14000, deadline - Date.now() - delay - 9500))
     const ready = await settle(frame, delay, wait)
     if (ready.loading) throw new VerificationError('loading')
+    if (archive.still && !(await frame.evaluate(() => document.images[0]?.naturalWidth > 0)))
+      throw new VerificationError('archive')
     if (/(^|\.)bombaydreamer\.com$/i.test(host)) {
       const recover = await frame.evaluateHandle(bombayVisuals, bombayAssets(await archive.snapshot()))
       await recover.evaluate((update) => update(null))
@@ -542,7 +641,11 @@ async function inspectArchive(archive) {
         host,
         theme,
         preview: Buffer.from(jpeg, 'base64'),
-        ...(scriptError || issues.length ? { review: true } : {}),
+        ...(archive.still
+          ? { still: true, review: true }
+          : scriptError || issues.length
+            ? { review: true }
+            : {}),
         elements: elements.map((element, index) => ({ ...element, id: 'e' + (index + 1) })),
       }
     }

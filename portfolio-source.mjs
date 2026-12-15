@@ -40,10 +40,14 @@ export function templateSource(index) {
 
 // Preserve the verified build, including styles, motion and local assets.
 // Neither the original path nor a user-supplied filename becomes a public route.
-async function retainCapture(file, directory) {
+export async function archiveDigest(file) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
-  const archive = hash.digest('hex')
+  return hash.digest('hex')
+}
+
+async function retainCapture(file, directory) {
+  const archive = await archiveDigest(file)
   const folder = path.resolve(directory, 'playback')
   await mkdir(folder, { recursive: true })
   const target = path.join(folder, archive + '.zip')

@@ -2,12 +2,15 @@ function startStudio(item, fresh) {
   const studio = $('studio'),
     stage = $('stage'),
     viewport = $('viewport')
+  const autoplay = params.get('preview') === '1'
   let session,
     opening,
     timer,
     frame,
     notice,
     loading,
+    turn = 0,
+    playing = false,
     closed = false
   let device = matchMedia('(max-width: 600px)').matches ? 390 : 1440
   const frames = item.quality?.frames || []
@@ -18,14 +21,19 @@ function startStudio(item, fresh) {
     const samples = pageFrames()
     if (!samples.length) return false
     const issue = 'Page ' + samples[0].group + ' playback appeared blank in every sampled view.'
-    return item.quality?.errors?.includes(issue) ||
+    return (
+      item.quality?.errors?.includes(issue) ||
       samples.every((f) => warnings.has('No visible content detected at ' + f.name))
+    )
   }
   function referenceFrame() {
     const samples = pageFrames()
     // Motion captures are taken after the entrance animation on many WebGL sites.
-    const preferred = device === 1440 ? ['entered', 'idle', '1440'] : [device === 390 ? '390' : '1024', 'idle']
-    return preferred.map((label) => samples.find((f) => f.name.endsWith('-' + label))).find(Boolean) || samples[0]
+    const preferred =
+      device === 1440 ? ['entered', 'idle', '1440'] : [device === 390 ? '390' : '1024', 'idle']
+    return (
+      preferred.map((label) => samples.find((f) => f.name.endsWith('-' + label))).find(Boolean) || samples[0]
+    )
   }
   if (item.mode === 'static')
     $('previewInfo').textContent = 'Open the saved React layout with scripts disabled.'
@@ -41,14 +49,20 @@ function startStudio(item, fresh) {
       method: 'POST',
       headers: { 'x-local': '1' },
       keepalive: action === 'close',
+      signal: action === 'close' ? undefined : AbortSignal.timeout(20000),
     })
+  }
+  function discardFrame() {
+    turn++
+    playing = false
+    clearTimeout(loading)
+    frame?.remove()
+    frame = null
   }
   function close() {
     closed = true
     clearInterval(timer)
-    clearTimeout(loading)
-    frame?.remove()
-    frame = null
+    discardFrame()
     if (session) api('close').catch(() => {})
     session = null
   }
@@ -59,22 +73,27 @@ function startStudio(item, fresh) {
   const state = (text) => ($('previewState').textContent = text)
   function playbackNotice(showingOriginal) {
     const repaired = session?.repaired
-    $('playbackWarning').hidden = !blankPlayback() && !repaired
-    $('playbackTitle').textContent = repaired
-      ? session.elementorMotion || session.stiffScroll ? 'Restored scroll effects for this preview' : 'Saved scripts relinked for this preview'
-      : 'Playback was blank during verification'
+    const still = session?.still
+    $('playbackWarning').hidden = !blankPlayback() && !repaired && !still
+    $('playbackTitle').textContent = still
+      ? 'Saved still · Missing 3D model'
+      : repaired
+        ? session.elementorMotion || session.stiffScroll
+          ? 'Restored scroll effects for this preview'
+          : 'Saved scripts relinked for this preview'
+        : 'Playback was blank during verification'
     $('referenceInfo').textContent = showingOriginal
       ? 'Showing a saved screenshot of the original site.'
-      : repaired
-        ? 'Rebuild to update the ZIP and quality report.'
-        : 'Trying the saved build. You can switch back to the original screenshot.'
+      : still
+        ? 'This ZIP is missing its avatar model. Showing the saved artwork without 3D motion.'
+        : repaired
+          ? 'Rebuild to update the ZIP and quality report.'
+          : 'Trying the saved build. You can switch back to the original screenshot.'
     $('toggleReference').textContent = showingOriginal ? 'Try playback' : 'Show original'
     $('toggleReference').hidden = $('compareReference').hidden = !pageFrames().length
   }
   function showReference() {
-    clearTimeout(loading)
-    frame?.remove()
-    frame = null
+    discardFrame()
     viewport.hidden = true
     $('curtain').hidden = true
     playbackNotice(true)
@@ -96,7 +115,10 @@ function startStudio(item, fresh) {
     select('compare')
     $('comparisonPicker').focus()
   }
-  if (/^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/i.test(item.host) && !/\.(local|internal|localhost)$/i.test(item.host)) {
+  if (
+    /^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/i.test(item.host) &&
+    !/\.(local|internal|localhost)$/i.test(item.host)
+  ) {
     $('rebuild').href = '/start?' + new URLSearchParams({ url: 'https://' + item.host + '/' })
     $('rebuild').textContent = 'Rebuild from homepage'
     $('rebuild').hidden = false
@@ -111,6 +133,7 @@ function startStudio(item, fresh) {
     if (button) $('launch').firstChild.textContent = button + ' '
   }
   function problem(err) {
+    discardFrame()
     state('Preview unavailable')
     curtain('Could not show this build', err.message, 'Retry')
   }
@@ -124,15 +147,19 @@ function startStudio(item, fresh) {
           throw Error('Closed')
         }
         session = data
-        const pages = $('pagePicker')
+        const pages = $('pagePicker'),
+          page = pages.value
         pages.replaceChildren(...data.pages.map((route, index) => new Option('Page ' + (index + 1), route)))
+        if (data.pages.includes(page)) pages.value = page
         pages.hidden = data.pages.length < 2
-        const code = $('sourcePicker')
+        const code = $('sourcePicker'),
+          source = code.value
         code.replaceChildren(...data.code.map((path) => new Option(path, path)))
         const main = ['pages/index.jsx', 'pages/snapshot.jsx', 'public/__capture/page-1.html'].find((name) =>
           data.code.includes(name),
         )
-        if (main) code.value = main
+        if (data.code.includes(source)) code.value = source
+        else if (main) code.value = main
         clearInterval(timer)
         timer = setInterval(ping, 45000)
         return data
@@ -140,17 +167,33 @@ function startStudio(item, fresh) {
       .finally(() => (opening = null))
     return opening
   }
-  async function ping() {
-    if (!session || document.hidden) return
+  function expire(data) {
+    if (session !== data) return
+    clearInterval(timer)
+    session = null
+  }
+  // Browsers fire iframe load even when the expired listener refused the
+  // connection. Check the key on both sides of navigation before claiming
+  // success. An older response cannot replace a newer page or screenshot.
+  async function validate(data, request, retry) {
     try {
-      await api('keep')
+      await api('keep', {}, data.key)
+      return !closed && turn === request && session === data
     } catch (e) {
-      clearInterval(timer)
-      frame?.remove()
-      frame = null
-      session = null
-      if (referenceImage.hidden) problem(e)
+      if (closed || turn !== request || session !== data) return false
+      if (e.status === 410) {
+        expire(data)
+        if (retry) {
+          launch(false)
+          return false
+        }
+      }
+      problem(e)
+      return false
     }
+  }
+  function ping() {
+    if (session && frame && !document.hidden && !closed) validate(session, turn, true)
   }
   document.addEventListener('visibilitychange', ping)
   function fit() {
@@ -178,16 +221,21 @@ function startStudio(item, fresh) {
   }
   for (const button of $('devices').children) button.onclick = () => resize(Number(button.dataset.width))
   resize(device)
-  async function launch() {
+  async function launch(retry = true) {
+    discardFrame()
+    playing = true
+    const request = turn
     try {
       referenceImage.hidden = true
       state('Opening preview…')
       curtain('Preparing your preview', 'Reading the saved project on this device.')
+      const previous = session
       const data = await connect()
-      if (closed) return
-      referenceImage.hidden = true
+      if (closed || turn !== request) return
+      if (data === previous && !(await validate(data, request, retry))) return
       playbackNotice(false)
       if (!data.pages.length) {
+        playing = false
         state('Older export')
         curtain(
           'This build has no saved preview',
@@ -205,12 +253,22 @@ function startStudio(item, fresh) {
       frame.setAttribute('credentialless', '')
       frame.referrerPolicy = 'no-referrer'
       const current = frame
-      frame.onload = () => {
+      frame.onload = async () => {
         if (frame !== current) return
         clearTimeout(loading)
-        if (data.repaired) state(data.elementorMotion || data.stiffScroll ? 'Local preview · Scroll effects restored' : 'Local preview · Saved scripts relinked')
+        if (!(await validate(data, request, retry))) return
+        if (data.still) state('Saved still · Missing 3D model')
+        else if (data.repaired)
+          state(
+            data.elementorMotion || data.stiffScroll
+              ? 'Local preview · Scroll effects restored'
+              : 'Local preview · Saved scripts relinked',
+          )
         else if (blankPlayback()) state('Saved build · Verification found no visible content')
-        else state(data.interactive ? 'Interactive preview · Local files' : 'Rendered React layout · Scripts off')
+        else
+          state(
+            data.interactive ? 'Interactive preview · Local files' : 'Rendered React layout · Scripts off',
+          )
       }
       frame.src = data.base + path + '?preview=' + encodeURIComponent(data.key)
       viewport.hidden = false
@@ -219,31 +277,40 @@ function startStudio(item, fresh) {
       viewport.replaceChildren(frame)
       loading = setTimeout(() => state('Still loading · Try restarting the preview'), 18000)
     } catch (e) {
-      problem(e)
+      if (!closed && turn === request) problem(e)
     }
   }
-  $('launch').onclick = $('refresh').onclick = launch
-  $('pagePicker').onchange = () => (blankPlayback() && !session?.repaired ? showReference() : launch())
+  $('launch').onclick = $('refresh').onclick = $('pagePicker').onchange = () => launch()
   let readId = 0
-  async function readCode() {
+  async function readCode(retry = true) {
     const request = ++readId
     const pre = $('sourceText')
     $('copySource').disabled = true
     pre.textContent = 'Opening source…'
+    let data
     try {
-      await connect()
+      data = await connect()
+      if (closed || request !== readId) return
       const name = $('sourcePicker').value
       if (!name) throw Error('No source files found in this project.')
-      const result = await api('code', { name })
+      const result = await api('code', { name }, data.key)
       if (request !== readId) return
       pre.textContent = result.text
       pre.scrollTo(0, 0)
       $('copySource').disabled = false
     } catch (e) {
-      if (request === readId) pre.textContent = e.message
+      if (request !== readId || closed) return
+      if (e.status === 410 && retry) {
+        if (data === session) {
+          expire(data)
+          if (playing) launch(false)
+        }
+        return readCode(false)
+      }
+      pre.textContent = e.message
     }
   }
-  $('sourcePicker').onchange = readCode
+  $('sourcePicker').onchange = () => readCode()
   async function copy(text, message) {
     try {
       await navigator.clipboard.writeText(text)
@@ -294,7 +361,7 @@ function startStudio(item, fresh) {
   )
   $('comparisonPicker').onchange = showPair
   const poster = frames.find((v) => v.name === 'page-1-' + device) || frames[0]
-  if (poster && !blankPlayback()) {
+  if (poster && !blankPlayback() && !autoplay) {
     $('posterImage').src = imageURL('quality', poster.name)
     $('posterImage').hidden = false
     $('posterImage').onerror = () => ($('posterImage').hidden = true)
@@ -338,12 +405,13 @@ function startStudio(item, fresh) {
   if (blankPlayback()) {
     document.querySelector('.ready .title').textContent = 'Playback needs review'
     document.querySelector('.qgrid span').textContent = 'Compilation'
+    if (autoplay) return launch()
     // A newer preview server may be able to relink scripts from an older ZIP.
     // Checking the manifest is safe. Run saved scripts only after opening the preview.
     connect()
       .then((data) => {
-        if (closed) return
-        if (!data.repaired) {
+        if (closed || turn) return
+        if (!data.repaired && !data.still) {
           resize(1440)
           showReference()
         } else {
@@ -352,7 +420,7 @@ function startStudio(item, fresh) {
         }
       })
       .catch(() => {
-        if (!closed) showReference()
+        if (!closed && !turn) showReference()
       })
-  } else if (fresh) launch()
+  } else if (fresh || autoplay) launch()
 }

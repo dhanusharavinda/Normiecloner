@@ -7,6 +7,10 @@ import { animate } from './motion.mjs'
 import { readResume, imageData } from './files.mjs'
 import { createInspector } from './inspector.mjs'
 import { templateTools } from './template-tools.mjs'
+import { slideGesture, trackSliderGestures } from './sliders.mjs'
+import { readBuild, writeBuild, restoreDraft } from './saved-builds.mjs'
+
+trackSliderGestures()
 
 const $ = (id) => document.getElementById(id)
 const selectAll = (selector) => [...document.querySelectorAll(selector)]
@@ -58,6 +62,7 @@ let user,
   filePending = false,
   selected = '0'
 let project = { theme: preset(0), fields: {} }
+let savedBuild, beforeDesign
 let stopMotion = () => {},
   saveTimer,
   renderFrame,
@@ -120,8 +125,22 @@ function persist() {
   clearTimeout(saveTimer)
   saveTimer = null
   if (!key) return
+  const version = site?.version || null
+  const failed = () => {
+    $('saved').textContent = 'Could not save'
+    note('Could not save your draft on this device. Check browser storage.', true)
+  }
+  if (savedBuild && project.clone) {
+    const active = savedBuild
+    writeBuild(user.owner, active, project, version)
+      .then(() => {
+        if (active === savedBuild && !saveTimer) $('saved').textContent = 'Saved on this device'
+      })
+      .catch(failed)
+    if (savedBuild.staged) return
+  }
   try {
-    localStorage.setItem(key, JSON.stringify({ project, selected, version: site?.version || null }))
+    localStorage.setItem(key, JSON.stringify({ project, selected, version, savedBuild }))
     $('saved').textContent = 'Saved on this device'
   } catch {
     $('saved').textContent = 'Device storage full'
@@ -138,32 +157,51 @@ function snapshot() {
       theme: { ...project.theme },
     },
     selected,
+    savedBuild,
   }
 }
 function record(field) {
   const now = Date.now()
-  if (!field || field !== lastEdit?.field || now - lastEdit.time > 750) {
+  if (
+    !field ||
+    field !== lastEdit?.field ||
+    lastEdit.gesture !== slideGesture ||
+    (!slideGesture && now - lastEdit.time > 750)
+  ) {
     undo.push(snapshot())
     if (undo.length > 35) undo.shift()
   }
-  lastEdit = { field, time: now }
+  lastEdit = { field, time: now, gesture: slideGesture }
   redo.length = 0
 }
 function travel(from, to) {
   if (!from.length) return
   to.push(snapshot())
-  ;({ project, selected } = from.pop())
+  ;({ project, selected, savedBuild } = from.pop())
   lastEdit = null
   sync()
   changed()
 }
 $('undo').onclick = () => travel(undo, redo)
 $('redo').onclick = () => travel(redo, undo)
+let sliderFrame
 function changed() {
   $('saved').textContent = 'Saving…'
   clearTimeout(saveTimer)
   saveTimer = setTimeout(persist, 350)
-  paint()
+  // A fast pointer can fire more events than the display can draw. Keep
+  // edits synchronous, but only serialize the captured site once per frame.
+  if (slideGesture) {
+    if (!sliderFrame)
+      sliderFrame = requestAnimationFrame(() => {
+        sliderFrame = null
+        paint()
+      })
+  } else {
+    cancelAnimationFrame(sliderFrame)
+    sliderFrame = null
+    paint()
+  }
 }
 window.addEventListener('pagehide', () => {
   if (saveTimer) persist()
@@ -223,10 +261,11 @@ function displayClone() {
   api('play', { id })
     .then((descriptor) => {
       if (playback !== current) return
+      current.url = descriptor.url
       inspector.start(descriptor.slots)
       player = mountClone($('cloneView'), descriptor, {
         ...inspector.hooks,
-        warn: (message) => note(message, true),
+        warn: (message) => reconnect(current, message),
       })
       player.paint(project, picking)
     })
@@ -236,6 +275,28 @@ function displayClone() {
       error(err)
     })
 }
+async function reconnect(current, warning = '') {
+  if (!current?.url || current.checking || document.hidden) return
+  current.checking = true
+  try {
+    const descriptor = await api('play', { id: current.id })
+    if (playback !== current) return
+    if (descriptor.url !== current.url) {
+      releaseClone()
+      displayClone()
+    } else if (warning) note(warning, true)
+  } catch (err) {
+    if (playback === current) error(err)
+  } finally {
+    current.checking = false
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) reconnect(playback)
+})
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) reconnect(playback)
+})
 function reveal(field) {
   if (project.clone && !sample) return
   const group = Object.keys(groups).find((name) => groups[name].includes(field))
@@ -472,18 +533,34 @@ let step = 'source',
   uploaded = false
 let portrait, sample
 function canEdit() {
-  return !!(project.generation || site) && !source && !sample
+  return !!(project.generation || site) && (!source || !!savedBuild?.staged) && !sample
 }
 function price() {
   const hasURL = !!$('reference').value.trim()
   const file = $('savedClone').value
   const template = $('template').value !== ''
   const ready = !!user && user.remaining > 0 && !busy && !filePending
+  const localFile = file && user && !user.hosted
+  const design = !!savedBuild?.staged
+  $('savedActions').hidden = !localFile
+  if (localFile) $('openSaved').href = '/result?' + new URLSearchParams({ file, preview: '1' })
+  $('editSaved').disabled = !!(busy || filePending)
+  $('editDesign').hidden = !design
+  $('rematch').hidden = !savedBuild?.file || design || !!user?.hosted
+  $('rematch').disabled = !ready
+  $('rematch').title = user?.remaining
+    ? 'Start a new match from the saved design. One credit when completed.'
+    : 'No credits left this month.'
+  $('designNotice').hidden = !design
+  $('designNotice').textContent = design
+    ? (savedBuild.still ? 'Saved still image. The original 3D model is missing. ' : '') +
+      'Edit this design locally. Add your résumé to personalize and publish.'
+    : ''
   const text = $('resume').value.trim()
   const lines = text.split('\n').filter((line) => line.trim()).length
   const tooLong = text.length > 9000 || lines > 160
-  $('prepare').textContent = template ? 'Use template' : file ? 'Verify saved clone' : 'Clone and verify'
-  $('prepare').disabled = !ready || !(hasURL || file || template)
+  $('prepare').textContent = template ? 'Use template' : file ? 'Open saved portfolio' : 'Clone and verify'
+  $('prepare').disabled = localFile ? busy || filePending : !ready || !(hasURL || template)
   $('cost').textContent =
     '1 credit per finished portfolio · ' + (user?.remaining ?? 0) + ' of 10 left this month'
   $('create').disabled = !ready || !uploaded || !text || tooLong || !user.ai
@@ -494,6 +571,7 @@ function price() {
   $('count').classList.toggle('error', tooLong)
   const locked = !user || busy || filePending || !canEdit()
   $('publish').disabled = locked
+  $('publish').textContent = design ? 'Add résumé' : 'Publish'
   $('undo').disabled = locked || !undo.length
   $('redo').disabled = locked || !redo.length
   for (const button of selectAll('[data-tab]'))
@@ -507,7 +585,9 @@ function price() {
         ? 'Clone preview'
         : 'Verified clone'
       : canEdit()
-        ? 'Live preview'
+        ? savedBuild?.still
+          ? 'Still preview'
+          : 'Live preview'
         : 'Template preview'
   if (step === 'interview' && interview) {
     const last = questionIndex + 1 === interview.questions.length
@@ -549,6 +629,15 @@ function compare(visible) {
 }
 $('compare').onclick = () => compare($('clonePreview').hidden)
 function reset() {
+  if (savedBuild?.staged && beforeDesign) {
+    if (saveTimer) persist()
+    ;({ project, selected, savedBuild } = beforeDesign)
+    beforeDesign = null
+    clearHistory()
+    releaseClone()
+    sync()
+    history.replaceState(null, '', '/studio')
+  }
   $('compare').hidden = true
   $('clonePreview').hidden = true
   $('clonePreview').removeAttribute('src')
@@ -559,6 +648,19 @@ function reset() {
   paint()
 }
 $('reset').onclick = reset
+$('editDesign').onclick = () => tab('content')
+$('editSaved').onclick = () => prepare(true)
+$('rematch').onclick = async () => {
+  if (!savedBuild?.file || savedBuild.staged || !user.remaining) return
+  const file = savedBuild.file
+  await runImport(async () => {
+    await follow(await api('prepare', { file, requestId: crypto.randomUUID() }))
+    if (savedBuild.staged)
+      note(
+        'New match from the saved design. Your published site stays unchanged until you publish again. One credit when finished.',
+      )
+  })
+}
 $('reviewSite').onclick = () => $('publish').click()
 $('clear').onclick = clearText
 $('resume').oninput = $('answer').oninput = price
@@ -618,7 +720,7 @@ function ask() {
   show('interview')
   requestAnimationFrame(() => $('answer').focus())
 }
-async function follow(job) {
+async function follow(job, editFirst = false) {
   while (job.state === 'working') {
     if (job.stage === 'prepare') {
       $('building').hidden = false
@@ -639,7 +741,13 @@ async function follow(job) {
           job.count +
           ' elements detected. A playback check reported an issue. Review the animations and links before publishing.'
         : 'Clone verified · ' + job.count + ' elements detected'
-    if (job.preview) {
+    if (job.saved && job.file && !user.hosted) {
+      if (job.saved.still)
+        $('sourceInfo').textContent =
+          'Saved still image. The original 3D model is missing. You can edit or replace the artwork.'
+      await openDesign(job, editFirst)
+      return
+    } else if (job.preview) {
       $('clonePreview').src = job.preview
       $('clonePreview').hidden = false
     } else {
@@ -660,8 +768,30 @@ async function follow(job) {
   }
   if (job.state !== 'done') throw Error(job.message)
   user.remaining = job.remaining
-  if (project.generation || site) record()
-  project = job.project
+  const design = savedBuild?.staged && job.project.clone && project.generation === job.project.generation
+  if (design) {
+    releaseClone()
+    clearHistory()
+    savedBuild = { ...savedBuild, staged: false }
+    beforeDesign = null
+    history.replaceState(null, '', '/studio')
+    // Keep deliberate edits to the verified design when matching finishes.
+    const layers = { ...job.project.layers }
+    for (const id of Object.keys(layers))
+      if (Object.hasOwn(project.edits || {}, id) || Object.hasOwn(project.imageEdits || {}, id))
+        delete layers[id]
+    project = {
+      ...job.project,
+      layers: { ...layers, ...project.layers },
+      imageEdits: project.imageEdits,
+      fields: { ...job.project.fields, ...project.fields },
+      edits: { ...job.project.edits, ...project.edits },
+    }
+  } else {
+    if (project.generation || site) record()
+    project = job.project
+    savedBuild = undefined
+  }
   if (portrait) project.fields.portrait = portrait
   selected = job.template === undefined ? 'custom' : String(job.template)
   $('summary').textContent = 'AI matched ' + job.matches + ' design elements to your portfolio.'
@@ -698,7 +828,61 @@ async function runImport(task) {
     if (saveTimer) persist()
   }
 }
-async function prepare() {
+function clearHistory() {
+  undo.length = redo.length = 0
+  lastEdit = null
+}
+async function openDesign(job, editFirst) {
+  if (saveTimer) persist()
+  beforeDesign = snapshot()
+  const { archive, generation, theme, still } = job.saved
+  const saved = await readBuild(user.owner, archive, true)
+  const restore = saved?.project.generation === generation
+  savedBuild = { file: job.file, archive, staged: true, still }
+  project = restore ? saved.project : cleanProject({ generation, theme, clone: true, fields: {} })
+  selected = 'custom'
+  clearHistory()
+  releaseClone()
+  sync()
+  $('clonePreview').hidden = true
+  show('upload')
+  if (editFirst) tab('content')
+  paint()
+  history.replaceState(
+    null,
+    '',
+    '/studio?' + new URLSearchParams({ clone: job.file, ...(editFirst ? { edit: '1' } : {}) }),
+  )
+}
+async function resumeBuild(file) {
+  if (saveTimer) persist()
+  note('Checking saved edits…')
+  const { archive, matched } = await api('saved', { file })
+  if (!matched.length) return false
+  const saved = await readBuild(user.owner, archive, false)
+  const belongs = (p) => p?.clone && matched.includes(p.generation)
+  const published = site?.project
+  const latest =
+    saved && (saved.version === site?.version || saved.project.generation !== published?.generation)
+      ? saved.project
+      : null
+  const existing = [project, latest, published].find(belongs)
+  if (!existing) return false
+  const still = existing === project ? savedBuild?.still : saved?.still
+  savedBuild = { file, archive, staged: false, still: !!still }
+  project = restoreDraft(existing)
+  selected = 'custom'
+  sample = source = null
+  clearHistory()
+  sync()
+  show('source')
+  tab('content')
+  paint()
+  persist()
+  history.replaceState(null, '', '/studio')
+  return true
+}
+async function prepare(editFirst = false) {
   let url = $('reference').value.trim()
   const file = $('savedClone').value
   if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url
@@ -706,7 +890,10 @@ async function prepare() {
     return note('Enter a public website URL.', true)
   if (!url && !file && $('template').value === '') return
   const body = url ? { url } : file ? { file } : { template: Number($('template').value) }
-  await runImport(async () => follow(await api('prepare', { ...body, requestId: crypto.randomUUID() })))
+  await runImport(async () => {
+    if (file && !url && !user.hosted && (await resumeBuild(file))) return
+    await follow(await api('prepare', { ...body, requestId: crypto.randomUUID() }), editFirst)
+  })
 }
 async function match() {
   await runImport(async () => {
@@ -749,8 +936,9 @@ $('backQuestion').onclick = () => {
 $('skip').onclick = () => answer('')
 $('import').onsubmit = async (event) => {
   event.preventDefault()
-  if (busy || filePending || !user || !user.remaining) return
+  if (busy || filePending || !user) return
   if (step === 'source') return prepare()
+  if (!user.remaining) return
   if (step === 'upload' && !$('create').disabled) return match()
   if (step === 'interview' && !$('next').disabled) return answer($('answer').value.trim())
 }
@@ -774,6 +962,11 @@ function address() {
 }
 $('slug').oninput = address
 $('publish').onclick = () => {
+  if (savedBuild?.staged) {
+    tab('start')
+    if (step === 'upload') $('file').focus()
+    return
+  }
   if (step === 'complete') compare(false)
   const f = project.fields
   if (!f.name?.trim() || !f.headline?.trim()) {
@@ -824,7 +1017,7 @@ async function publish(action) {
       slug: $('slug').value,
       project: action === 'publish' ? project : undefined,
     })
-    site = data.removed ? null : data
+    site = data.removed ? null : { ...data, project: structuredClone(project) }
     updateLink()
     persist()
     if (site) {
@@ -912,25 +1105,28 @@ async function init() {
   if (draft?.project && draft.version === (site?.version ?? null)) {
     try {
       const data = draft.project
-      project = cleanProject({
-        ...data,
-        fields: { ...data.fields, email: '', link1: '', link2: '', profile: '' },
-      })
-      for (const field of ['email', 'profile', 'link1', 'link2'])
-        if (typeof data.fields[field] === 'string') project.fields[field] = data.fields[field]
+      project = restoreDraft(data)
+      if (
+        !user.hosted &&
+        project.clone &&
+        /^[a-f0-9]{64}$/.test(draft.savedBuild?.archive) &&
+        !draft.savedBuild.staged
+      )
+        savedBuild = draft.savedBuild
       selected = draft.selected
     } catch {
       draft = null
     }
-  } else if (site) {
-    project = site.project
+  }
+  if (!project.generation && site) {
+    project = structuredClone(site.project)
     selected = 'custom'
   }
   updateLink()
   sync()
   show('source')
   paint()
-  let file
+  let file, editFirst
   if (!user.hosted) {
     const records = await fetch('/local/history')
       .then((r) => (r.ok ? r.json() : []))
@@ -939,13 +1135,14 @@ async function init() {
       if (record.mode !== 'interactive') continue
       $('savedClone').add(
         new Option(
-          record.host + ' · ' + new Date(record.created || record.started).toLocaleDateString(),
+          (record.host || record.file) + ' · ' + new Date(record.created || record.started).toLocaleString(),
           record.file,
         ),
       )
     }
     $('library').hidden = $('savedClone').options.length < 2
     file = new URLSearchParams(location.search).get('clone')
+    editFirst = new URLSearchParams(location.search).get('edit') === '1'
     if (file) {
       $('savedClone').value = file
       $('reference').value = ''
@@ -954,7 +1151,7 @@ async function init() {
   }
   price()
   if (me.job) await runImport(() => follow({ id: me.job, state: 'working', status: 'Resuming import' }))
-  else if (file && !$('prepare').disabled) await prepare()
+  else if (file && !$('prepare').disabled) await prepare(editFirst)
   else if (file)
     note(
       user.remaining

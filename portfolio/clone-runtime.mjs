@@ -189,14 +189,27 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     }
     mark(document.getElementById('loading-text'), 'headline', f.headline)
     const dates = document.querySelectorAll('.News__newsDate')
+    // The full page also has project cards and service sections. Reserve
+    // longer details for their own section instead of repeating them in the ticker.
+    const hasWork = !!document.querySelector('.Works__list .Works__item')
+    const hasServices = !!document.querySelector('.Service__list .Service__item')
+    const hasIntro = !!document.querySelector('.MissionVision__inner')
     const rows = [
-      ['Role', 'headline'],
-      ['About', 'bio'],
-      ['Skills', 'skills'],
-      ['Project', 'title1'],
-      ['Project', 'title2'],
-      ['Experience', 'experience'],
-      ['Education', 'education'],
+      ['Role', f.role ? 'role' : 'headline'],
+      ...(!hasIntro ? [['About', 'bio']] : []),
+      ...(!hasWork
+        ? [
+            ['Project', 'title1'],
+            ['Project', 'title2'],
+          ]
+        : []),
+      ...(!hasServices
+        ? [
+            ['Skills', 'skills'],
+            ['Experience', 'experience'],
+            ['Education', 'education'],
+          ]
+        : []),
       ['Contact', 'email'],
     ].filter(([, key]) => f[key])
     for (const node of document.querySelectorAll('.News__newsTitle')) mark(node, 'name', f.name)
@@ -223,36 +236,50 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       if (/^stellla/.test(label)) mark(el, 'skills', 'Skills')
       if (/^contact\s*\/\s*recruit/.test(label)) mark(el, 'email', 'Contact')
     }
-    const work = [
-      ['title1', 'body1', 'Project'],
-      ['title2', 'body2', 'Project'],
-      ['skills', 'role', 'Skills'],
-      ['experience', 'education', 'Experience'],
-      ['headline', 'bio', 'Profile'],
-    ].filter(([key]) => f[key])
-    document.querySelectorAll('.Works__list .Works__item').forEach((el, i) => {
-      const [title, body, label] = work[i % work.length] || ['name', 'headline', 'Portfolio']
-      mark(el.querySelector('.Works__item_date'), title, label)
-      mark(el.querySelector('.Works__item_title_link'), title, f[title] || '')
-      mark(el.querySelector('.Works__item_title_ja'), body, f[body] || '')
-      for (const node of el.querySelectorAll('.Works__item_categoryList,.Works__item_impression'))
-        node.hidden = true
-    })
-    document.querySelectorAll('.MissionVision__inner').forEach((el, i) => {
-      const main = i === 0 ? 'headline' : 'name'
-      const desc = i === 0 ? 'bio' : 'skills'
+    // Empty cards are deliberately left out. A third card must never
+    // restart the project list or present a person's biography as a project.
+    const cards = (selector, entries, draw) => {
+      const available = entries.filter(([field]) => f[field])
+      document.querySelectorAll(selector).forEach((el, i) => {
+        const entry = available[i]
+        el.toggleAttribute('data-normie-empty', !entry)
+        if (entry) draw(el, ...entry)
+      })
+    }
+    cards(
+      '.Works__list .Works__item',
+      [
+        ['title1', 'body1'],
+        ['title2', 'body2'],
+      ],
+      (el, title, body) => {
+        mark(el.querySelector('.Works__item_date'), title, f.section || 'Project')
+        mark(el.querySelector('.Works__item_title_link'), title, f[title])
+        mark(el.querySelector('.Works__item_title_ja'), body, f[body] || '')
+        for (const node of el.querySelectorAll('.Works__item_categoryList,.Works__item_impression'))
+          node.hidden = true
+      },
+    )
+    cards('.MissionVision__inner', [['headline', 'bio']], (el, main, desc) => {
       const lines = [...el.querySelectorAll('.MissionVision__marker')]
-      const words = (f[main] || '').split(' ')
+      const words = f[main].trim().split(/\s+/)
       const stride = Math.ceil(words.length / Math.max(1, lines.length))
       lines.forEach((node, j) => mark(node, main, words.slice(j * stride, (j + 1) * stride).join(' ')))
       mark(el.querySelector('.MissionVision__text_en'), desc, f[desc] || '')
     })
-    document.querySelectorAll('.Service__list .Service__item').forEach((el, i) => {
-      const [title, body, label] = work[i % work.length] || ['name', 'headline', 'Portfolio']
-      mark(el.querySelector('.Service__item_title'), title, label)
-      mark(el.querySelector('.Service__item_description'), title, f[title] || '')
-      mark(el.querySelector('.Service__item_description_en'), body, f[body] || '')
-    })
+    cards(
+      '.Service__list .Service__item',
+      [
+        ['skills', 'Skills'],
+        ['experience', 'Experience'],
+        ['education', 'Education'],
+      ],
+      (el, field, label) => {
+        mark(el.querySelector('.Service__item_title'), field, label)
+        mark(el.querySelector('.Service__item_description'), field, f[field])
+        mark(el.querySelector('.Service__item_description_en'), field, '')
+      },
+    )
     mark(document.querySelector('.Footer__copyright'), 'name', '© ' + (f.name || ''))
     for (const node of document.querySelectorAll(
       '.SideMenu__social_link,.Footer__link,.Footer__privacyLicense',
@@ -390,7 +417,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     try {
       updateVisuals?.(f)
     } catch {}
-    updateTicker(f)
+    if (!contents.designOnly) updateTicker(f)
     for (const slot of slots) {
       const el = nodes.get(slot.id)
       if (!el || !el.isConnected) continue
@@ -401,25 +428,31 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       const custom = Object.hasOwn(edits, slot.id)
       const fixed = el.closest('[data-normie-field]')
       const key = fixed?.dataset.normieField || slot.field
+      const destination = slot.kind === 'link' && ['profile', 'link1', 'link2', 'email'].includes(key)
+      if (destination && !contents.designOnly && el.localName === 'a' && el.getAttribute('href') !== '#')
+        el.setAttribute('href', '#')
       if (fixed && slot.managed !== key) {
         slot.managed = key
         notify('managed', slot.id, key)
       }
-      if (fixed || el.querySelector('[data-normie-field]')) continue
-      if (custom) {
+      if (custom && !el.querySelector('[data-normie-field]')) {
         customized.add(el)
         write(el, edits[slot.id])
         continue
       }
-      if (customized.has(el)) restore(el)
+      if (customized.has(el)) {
+        if (fixed) customized.delete(el)
+        else restore(el)
+      }
+      if (fixed || el.querySelector('[data-normie-field]')) continue
+      if (contents.designOnly) continue
       if (slot.omit) {
         write(el, '')
         continue
       }
       const value = f[key]
       if (slot.kind === 'canvas' || slot.tag === 'svg') continue
-      if (slot.kind === 'link' && ['profile', 'link1', 'link2', 'email'].includes(key)) {
-        if (el.localName === 'a' && el.getAttribute('href') !== '#') el.setAttribute('href', '#')
+      if (destination) {
         if (/[@:]|www\./.test(slot.text)) write(el, value || '')
         continue
       }
@@ -441,6 +474,70 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     // separately from the editor, whose messages always paint immediately.
     pending = setTimeout(refresh, 150)
   }
+  // Only measure the selected layer, and only during editing. Read after
+  // applying styles so sizing includes the clone's own responsive rules.
+  let measureFrame, lastMetrics
+  function measureSelection() {
+    if (!contents?.editing || !contents.selected) {
+      lastMetrics = ''
+      return
+    }
+    if (measureFrame) return
+    measureFrame = requestAnimationFrame(() => {
+      measureFrame = null
+      const id = contents.selected
+      if (!id || !contents.editing) return
+      const node = inspector?.element(id) || nodes.get(id)
+      if (!node?.isConnected || !node.getClientRects().length) return
+      const css = getComputedStyle(node)
+      const parent = node.parentElement
+      const parentStyle = parent && getComputedStyle(parent)
+      const available =
+        parent &&
+        parent.clientWidth - parseFloat(parentStyle.paddingLeft) - parseFloat(parentStyle.paddingRight)
+      const pixels = (value) => (value?.endsWith('px') ? parseFloat(value) : undefined)
+      const width = pixels(css.width) ?? node.offsetWidth
+      const metrics = {
+        renderedWidth: node.offsetWidth ?? width,
+        renderedHeight: node.offsetHeight ?? pixels(css.height),
+        width: available > 0 ? (100 * width) / available : undefined,
+        height: pixels(css.height) ?? node.offsetHeight,
+        fontWeight: Number(css.fontWeight),
+        lineHeight: pixels(css.lineHeight) / parseFloat(css.fontSize),
+        opacity: Number(css.opacity) * 100,
+        scale: css.scale === 'none' ? 100 : parseFloat(css.scale) * 100,
+        rotate: css.rotate === 'none' ? 0 : parseFloat(css.rotate),
+        borderWidth: pixels(css.borderTopWidth),
+        borderRadius: pixels(css.borderTopLeftRadius),
+        gap: pixels(css.rowGap) ?? 0,
+        gridTemplateColumns:
+          css.gridTemplateColumns === 'none' ? 1 : css.gridTemplateColumns.split(' ').length,
+      }
+      for (const key of ['minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'fontSize', 'letterSpacing'])
+        metrics[key] = pixels(css[key])
+      for (const edge of ['Top', 'Right', 'Bottom', 'Left']) {
+        metrics['margin' + edge] = pixels(css['margin' + edge])
+        metrics['padding' + edge] = pixels(css['padding' + edge])
+      }
+      for (const key of ['color', 'backgroundColor', 'borderColor']) {
+        const rgb = css[key]?.match(/^rgb\((\d+), (\d+), (\d+)\)$/)
+        if (rgb)
+          metrics[key] =
+            '#' +
+            rgb
+              .slice(1)
+              .map((n) => Number(n).toString(16).padStart(2, '0'))
+              .join('')
+      }
+      const signature = id + JSON.stringify(metrics)
+      if (lastMetrics !== signature) {
+        lastMetrics = signature
+        window.parent.postMessage({ normie: 'measure', id, metrics }, parentOrigin)
+      }
+    })
+  }
+  window.addEventListener('resize', measureSelection)
+  document.fonts?.addEventListener('loadingdone', measureSelection)
   window.addEventListener(
     'message',
     (e) => {
@@ -456,6 +553,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       editing = contents.editing
       document.documentElement.toggleAttribute('data-normie-editing', editing)
       refresh()
+      measureSelection()
       if (contents.focus) {
         const el = inspector?.element(contents.focus) || nodes.get(contents.focus)
         if (el) {
@@ -520,7 +618,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       const style = document.createElement('style')
       style.textContent =
         'svg[data-normie-vector]>:not([data-normie-layer]){display:none!important}' +
-        '[data-normie-hidden]{visibility:hidden!important}form,input,textarea,select,[contenteditable=true]{display:none!important}' +
+        '[data-normie-hidden]{visibility:hidden!important}[data-normie-empty],form,input,textarea,select,[contenteditable=true]{display:none!important}' +
         'html[data-normie-editing] [data-normie-hover]{outline:2px dashed #ff583c!important;outline-offset:-2px!important;cursor:pointer!important}' +
         'html[data-normie-editing] [data-normie-selected]{outline:2px solid #ff583c!important;outline-offset:-2px!important;scroll-margin-top:min(72px,22vh)!important}'
       document.head.append(style)

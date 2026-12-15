@@ -169,13 +169,13 @@ export function andreyVisuals() {
   // Chapter order mirrors the captured timeline and its original case buttons.
   const chapters = [
     ['Intro', 'name', 'headline'],
-    ['About', 'headline', 'bio'],
+    ['About', 'role', 'bio'],
     ['Project 1', 'title1', 'body1'],
     ['Skills', 'skills', 'skills'],
     ['Project 2', 'title2', 'body2'],
-    ['Experience', 'role', 'experience'],
+    ['Experience', 'experience', 'experience'],
     ['Education', 'education', 'education'],
-    ['Profile', 'role', 'bio'],
+    ['Profile', 'profile', 'profile'],
     ['Contact', 'name', 'email'],
   ]
   const select = (root, key) => root?.querySelector('[class$="__' + key + '"]')
@@ -275,27 +275,33 @@ export function andreyVisuals() {
         key,
         index === 8 ? 'Back to start' : 'Next · ' + (chapters[index + 1]?.[0] || 'Contact'),
       )
-      mark(select(panel, 'lead'), 'headline', value('headline') || value('role'))
-      mark(select(panel, 'note'), 'bio', value('bio'))
-      mark(panel?.querySelector('h2'), key, main || label)
-      mark(select(panel, 'about'), detail, body)
+      // The scene reuses the panel between chapters. Keep each chapter's
+      // content local, including when a transition retains the previous nodes.
+      const lead = select(panel, 'lead'),
+        note = select(panel, 'note'),
+        about = select(panel, 'about')
+      mark(lead, 'headline', index === 0 ? value('headline') || value('role') : '')
+      const did = select(panel, 'did')
+      const listSkills = detail === 'skills' && did?.children.length
+      mark(note, detail, !about && index !== 0 && !listSkills ? body : '')
+      mark(panel?.querySelector('h2'), key, key === detail ? label : main || label)
+      mark(about, detail, (index === 0 && lead) || listSkills ? '' : body)
       mark(select(panel, 'work'), detail, '')
       mark(select(panel, 'team'), detail, '')
       for (const sr of panel?.querySelectorAll('p[class$="__sr"]') || [])
         mark(sr, index === 8 ? 'email' : 'skills', index === 8 ? email : '')
-      const did = select(panel, 'did')
-      const points = (detail === 'skills' ? value('experience') : value('skills'))
+      const points = (listSkills ? value('skills') : '')
         .split(/[,;\n•]+/)
         .map((s) => s.trim())
         .filter(Boolean)
       ;[...(did?.children || [])].forEach((li, i) => {
-        mark(li, detail === 'skills' ? 'experience' : 'skills', points[i] || '')
+        mark(li, 'skills', i === did.children.length - 1 ? points.slice(i).join(', ') : points[i] || '')
         show(li, !!points[i])
       })
       const projects = select(panel, 'projects')
       ;[...(projects?.children || [])].forEach((li, i) => {
         const field = 'title' + project
-        const title = i === 0 ? value(field) : ''
+        const title = i === 0 && (index === 2 || index === 4) ? value(field) : ''
         const button = li.querySelector('button,a')
         if (button) {
           action(button, field, title)
@@ -340,11 +346,14 @@ export function andreyVisuals() {
     }
     if (!changed && !moving) return
     caption(select(panel, 'years'), key, label)
-    caption(select(panel, 'role'), key, detail === key ? '' : main)
+    caption(select(panel, 'role'), key, detail === key || panel?.querySelector('h2') ? '' : main)
     const labels = panel?.querySelectorAll('[class$="__label"]')
-    const side = detail === 'skills' ? 'experience' : 'skills'
-    caption(labels?.[0], side, value(side) ? (side === 'skills' ? 'Skills' : 'Experience') : '')
-    caption(labels?.[1], 'title' + project, value('title' + project) ? 'Project' : '')
+    caption(labels?.[0], 'skills', detail === 'skills' && value('skills') ? 'Skills' : '')
+    caption(
+      labels?.[1],
+      'title' + project,
+      (index === 2 || index === 4) && value('title' + project) ? 'Project' : '',
+    )
   }
 
   function apply() {

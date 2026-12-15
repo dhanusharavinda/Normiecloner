@@ -26,7 +26,7 @@ export async function settle(page,delay=8500,maxWait=22000){
   const sceneEnd=()=>{
    let last=0
    for(const resource of performance.getEntriesByType('resource')){
-    if(/\.(?:glb|gltf|drc|basis|ktx2?|dds|hdr|exr|glsl|vert|frag|wgsl)(?:[?#]|$)/i.test(resource.name))
+    if(/\.(?:glb|gltf|vrm|drc|basis|ktx2?|dds|hdr|exr|glsl|vert|frag|wgsl)(?:[?#]|$)/i.test(resource.name))
      last=Math.max(last,resource.responseEnd)
    }
    return last

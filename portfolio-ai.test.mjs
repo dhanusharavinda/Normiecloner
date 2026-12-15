@@ -64,6 +64,246 @@ test('one AI call maps applicant lines to template placeholders and media slots'
   })
 })
 
+test('one contextual match adapts the hero and each project without replacing controls or other cards', async (t) => {
+  const text = [
+    'Nia Byrne',
+    'Product designer',
+    'I design mobile apps for city visitors.',
+    'City Walk',
+    'I build route maps for city visitors.',
+    'Open Seat',
+    'I design theatre booking tools.',
+    'Typography and colour systems.',
+  ].join('\n')
+  const slot = (id, tag, text, data = {}) => ({ id, tag, kind: 'text', text, section: 'projects', ...data })
+  const card1 = { group: 15, groupIndex: 1, context: 'First case study' }
+  const card2 = { group: 19, groupIndex: 2, context: 'Second case study' }
+  const elements = [
+    slot('e1', 'h1', 'Space to play.', { section: 'hero' }),
+    slot('e2', 'p', 'A short introduction.', { section: 'about' }),
+    slot('e3', 'h3', 'First title', card1),
+    slot('e4', 'p', 'First description', card1),
+    slot('e5', 'h3', 'Second title', card2),
+    slot('e6', 'p', 'Second description', card2),
+    slot('e7', 'h2', 'Past commissions'),
+    slot('e8', 'p', 'Studio specialisms', { section: 'about' }),
+    slot('e9', 'span', 'View next', { control: true }),
+    slot('e10', 'span', 'Feature tag', card2),
+    slot('e11', 'span', 'Feature tag', card1),
+  ]
+  const selections = ['name', 'headline', 'bio', 'title1', 'body1', 'title2', 'body2'].map((field, id) => ({
+    field,
+    lines: [id],
+    quote: '',
+  }))
+  const network = t.mock.method(globalThis, 'fetch', async () =>
+    openAIResponse({
+      selections,
+      bindings: {
+        headline: 'e1',
+        bio: 'e2',
+        title1: 'e3',
+        body1: 'e4',
+        title2: 'e5',
+        body2: 'e6',
+        skills: 'e9',
+      },
+      rewrites: [
+        { field: 'headline', lines: [1, 2], text: 'Designing products for city visitors.' },
+        { field: 'title1', lines: [3], text: 'Discover City Walk' },
+        { field: 'body1', lines: [4], text: 'Building route maps for city visitors.' },
+        { field: 'body2', lines: [6], text: 'Theatre booking tools.' },
+      ],
+      edits: [
+        { id: 'e7', lines: [], text: 'Explore selected work' },
+        { id: 'e8', lines: [7], text: 'Behind colour systems' },
+        { id: 'e9', lines: [], text: 'Contact me' },
+        { id: 'e10', lines: [4], text: 'Route maps' },
+        { id: 'e11', lines: [4], text: 'Route maps' },
+      ],
+      omit: ['e8', 'e9', 'e3'],
+      questions: {
+        ...prompts,
+        optional: [{ field: 'profile', question: 'Which public profile should be linked?' }],
+      },
+    }),
+  )
+  const result = await personalize({ text, elements }, credentials)
+  assert.equal(network.mock.callCount(), 1)
+  const body = JSON.parse(network.mock.calls[0].arguments[1].body)
+  const hints = JSON.parse(body.input).website_layout_only
+  assert.equal(hints[3].group, 15)
+  assert.equal(hints[5].groupIndex, 2)
+  assert.equal(hints[5].context, 'Second case study')
+  assert.equal(hints[8].control, true)
+  const schema = body.text.format.schema.properties
+  assert.equal(schema.edits.maxItems, 12)
+  assert.equal(schema.edits.items.additionalProperties, false)
+  assert.ok(!schema.edits.items.properties.id.enum.includes('e9'))
+  assert.equal(result.fields.headline, 'Designing products for city visitors.')
+  assert.equal(result.fields.title1, 'Discover City Walk')
+  assert.equal(result.fields.body1, 'Building route maps for city visitors.')
+  assert.equal(result.fields.body2, 'Theatre booking tools.')
+  assert.deepEqual(result.edits, {
+    e7: 'Explore selected work',
+    e8: 'Behind colour systems',
+    e11: 'Route maps',
+  })
+  assert.equal(result.bindings.e9, undefined)
+  assert.equal(result.omit, undefined)
+  const completed = completeMatch(result, result.questions, ['https://example.org/nia'])
+  assert.deepEqual(completed.edits, result.edits)
+  assert.equal(completed.fields.profile, 'https://example.org/nia')
+  assert.equal(network.mock.callCount(), 1)
+})
+
+test('a punchy hero and project actions keep their cadence without a missing work label erasing a heading', async (t) => {
+  const project = { section: 'projects', group: 4, collection: 1, groupIndex: 1 }
+  const elements = [
+    { id: 'e1', kind: 'text', tag: 'h1', section: 'hero', text: 'We make films. You feel things.' },
+    { id: 'e2', kind: 'text', tag: 'h2', section: 'projects', text: 'The good stuff.' },
+    { id: 'e3', kind: 'text', tag: 'h3', text: 'Old film', ...project },
+    { id: 'e4', kind: 'link', tag: 'a', text: 'Watch film', ...project },
+    { id: 'e5', kind: 'link', tag: 'a', text: 'About the director', ...project },
+    { id: 'e6', kind: 'text', tag: 'h2', section: 'about', text: 'In the cutting room' },
+  ]
+  const network = t.mock.method(globalThis, 'fetch', async () =>
+    openAIResponse({
+      selections: ['name', 'headline', 'bio', 'title1', 'link1'].map((field, id) => ({
+        field,
+        lines: [id],
+        quote: '',
+      })),
+      bindings: { headline: 'e1', section: 'e2', title1: 'e3', link1: 'e4' },
+      rewrites: [{ field: 'headline', lines: [1, 2], text: 'I design apps. You discover cities.' }],
+      edits: [
+        { id: 'e4', lines: [], text: 'Explore project' },
+        { id: 'e5', lines: [], text: 'Explore project' },
+        { id: 'e6', lines: [2], text: 'Behind the scenes' },
+      ],
+      questions: prompts,
+    }),
+  )
+  const text =
+    'Nia Byrne\nProduct designer\nI design mobile apps for people exploring new cities.\nCity Walk\nhttps://example.org/city'
+  const result = await personalize({ text, elements }, credentials)
+  const body = JSON.parse(network.mock.calls[0].arguments[1].body)
+  assert.equal(JSON.parse(body.input).website_layout_only[3].collection, 1)
+  assert.ok(body.text.format.schema.properties.edits.items.properties.id.enum.includes('e4'))
+  assert.equal(result.fields.headline, 'I design apps. You discover cities.')
+  assert.equal(result.bindings.e2, undefined)
+  assert.equal(result.bindings.e4, 'link1')
+  assert.deepEqual(result.edits, { e4: 'Explore project', e6: 'Behind the scenes' })
+})
+
+test('repetition needs a genuine duplicate slot and a project cannot spill into a different group', async (t) => {
+  const elements = [
+    ...request.elements,
+    { id: 'e6', tag: 'h1', kind: 'text', section: 'hero', text: 'YOUR HEADLINE' },
+    { id: 'e7', tag: 'h1', kind: 'text', section: 'hero', text: 'Your headline!' },
+    { id: 'e8', tag: 'p', kind: 'text', section: 'about', text: 'A new idea' },
+    { id: 'e9', tag: 'span', kind: 'text', section: 'hero', text: 'The role' },
+    { id: 'e10', tag: 'h3', kind: 'text', section: 'projects', text: 'Project name', group: 1 },
+    { id: 'e11', tag: 'h3', kind: 'text', section: 'projects', text: 'Project name', group: 2 },
+    { id: 'e12', tag: 'p', kind: 'text', section: 'projects', text: 'Details', group: 2 },
+  ]
+  t.mock.method(globalThis, 'fetch', async () =>
+    openAIResponse({
+      ...mapping,
+      selections: [
+        ...mapping.selections,
+        { field: 'role', lines: [1], quote: '' },
+        { field: 'title1', lines: [5], quote: '' },
+      ],
+      bindings: { headline: 'e1', role: 'e9', title1: 'e10', body1: 'e12' },
+      repeated: [
+        { field: 'headline', ids: ['e6', 'e7', 'e8', 'e9', 'e10', 'e11'] },
+        { field: 'title1', ids: ['e11'] },
+      ],
+      edits: [
+        { id: 'e8', lines: [1], text: 'A PRODUCT DESIGNER!' },
+        { id: 'e9', lines: [0], text: 'Nia Byrne' },
+      ],
+    }),
+  )
+  const result = await personalize({ text: request.text + '\nAtlas', elements }, credentials)
+  assert.deepEqual(result.bindings, { e1: 'headline', e6: 'headline', e10: 'title1' })
+  assert.equal(result.fields.role, undefined)
+  assert.equal(result.edits, undefined)
+})
+
+test('unsupported copy, unrelated evidence, generated contacts and hostile model content are discarded', async (t) => {
+  const elements = [
+    ...request.elements,
+    ...Array.from({ length: 10 }, (_, i) => ({
+      id: 'e' + (i + 6),
+      kind: 'text',
+      tag: 'p',
+      text: 'Content block ' + i,
+    })),
+  ]
+  t.mock.method(globalThis, 'fetch', async () =>
+    openAIResponse({
+      ...mapping,
+      rewrites: [
+        { field: 'headline', lines: [1], text: 'Award-winning product designer' },
+        { field: 'bio', lines: [1], text: 'I design apps.' },
+      ],
+      edits: [
+        { id: 'e1', lines: [], text: 'About me' },
+        { id: 'e6', lines: [4], text: 'I design websites.' },
+        { id: 'e7', lines: [4], text: 'I design 200 apps' },
+        { id: 'e8', lines: [4], text: '<b>apps</b>' },
+        { id: 'e9', lines: [2], text: 'nia@example.org' },
+        { id: 'e10', lines: [3], text: 'https://example.org/nia' },
+        { id: 'e11', lines: [500], text: 'Unknown' },
+        { id: 'e12', lines: [4], text: 'apps '.repeat(60) },
+        { id: 'e13', lines: [], text: 'Lead designer' },
+        { id: 'e14', lines: [4], text: 'I design mobile apps!' },
+        { id: 'e15', lines: [4], text: 'I design apps.' },
+      ],
+    }),
+  )
+  const result = await personalize({ ...request, elements }, credentials)
+  assert.equal(result.fields.headline, 'Product Designer')
+  assert.equal(result.fields.bio, 'I design mobile apps.')
+  assert.deepEqual(result.edits, { e15: 'I design apps.' })
+})
+
+test('direct replies keep their exact wording, including after partial answers and a second model pass', async (t) => {
+  const question = { field: 'headline', question: prompts.headline }
+  const network = t.mock.method(globalThis, 'fetch', async () =>
+    openAIResponse({
+      selections: [
+        { field: 'name', lines: [1], quote: '' },
+        { field: 'headline', lines: [0], quote: '' },
+      ],
+      bindings: { headline: 'e1' },
+      rewrites: [{ field: 'headline', lines: [0], text: 'Making maps.' }],
+      questions: prompts,
+    }),
+  )
+  const result = await personalize(
+    {
+      ...request,
+      text: 'Mina Park',
+      questions: [question],
+      answers: [{ question: question.question, answer: 'I make maps.' }],
+      final: true,
+    },
+    credentials,
+  )
+  assert.equal(result.fields.headline, 'I make maps.')
+  const local = completeMatch(
+    { ...result, edits: { e3: 'Explore my work' } },
+    [{ field: 'bio' }, { field: 'profile' }],
+    ['Explore my work', ''],
+  )
+  assert.equal(local.fields.bio, 'Explore my work')
+  assert.equal(local.edits, undefined)
+  assert.equal(network.mock.callCount(), 1)
+})
+
 test('completed mappings tolerate duplicate closing braces and still reject unrelated or incomplete output', async (t) => {
   const raw = JSON.stringify({
     ...mapping,

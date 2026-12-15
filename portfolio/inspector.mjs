@@ -1,6 +1,7 @@
 import { blockTypes, kinds, layerKey, safeDestination, styles, validStyle } from './layers.mjs'
 import { checkImages } from './model.mjs'
 import { imageData } from './files.mjs'
+import { pairSlider } from './sliders.mjs'
 
 const $ = (id) => document.getElementById(id)
 const titles = {
@@ -128,7 +129,8 @@ export function createInspector({
   const hidden = (id) => layer(id).hidden === true
   const panel = $('layerInspector')
   const tree = $('layerTree')
-  let localCopy = false
+  let localCopy = false,
+    measurements = {}
   tree.onpointerover = (event) => {
     const row = event.target.closest('.layerRow')
     if (row && !row.contains(event.relatedTarget)) player()?.highlight(row.dataset.layer)
@@ -136,9 +138,10 @@ export function createInspector({
   tree.onpointerleave = () => player()?.highlight('')
   const stylesUI = styleControls((key, value) => {
     const style = { ...layer().style }
+    if (style[key] === value) return
     if (value === undefined) delete style[key]
     else style[key] = value
-    patch({ style }, 'style:' + active + ':' + key)
+    patch({ style }, value === undefined ? undefined : 'style:' + active + ':' + key)
   })
   function commit(layers, field) {
     const project = getProject()
@@ -179,6 +182,7 @@ export function createInspector({
     if (mode !== 'inspect') {
       restoreField()
       active = follow = ''
+      measurements = {}
       player()?.focus('', false)
     }
     document.querySelector('.scroll').scrollTop = 0
@@ -404,6 +408,8 @@ export function createInspector({
         kind,
         index: next.size,
         canMove: item.canMove === true,
+        ownText: item.ownText === true,
+        background: item.background === true,
         parent: next.has(item.parent) ? item.parent : '',
         label: typeof item.label === 'string' ? item.label.slice(0, 90) : '',
         field: controls.has(item.field) ? item.field : '',
@@ -455,6 +461,8 @@ export function createInspector({
     if (!node || !canEdit()) return false
     open()
     restoreField()
+    if (id !== active) measurements = {}
+    if (id !== active) $('originalCopy').open = false
     active = id
     localCopy = false
     player()?.highlight('')
@@ -660,12 +668,11 @@ export function createInspector({
       slot = slots.get(active)
     const field = slot?.managed || node.field || slot?.field
     const isVideo = ['video', 'canvas', 'embed'].includes(node.kind)
-    const image = isMedia(node) || isLayout(node)
+    const image = isMedia(node) || isLayout(node) || node.background
     const canType =
-      (['text', 'link'].includes(node.kind) &&
-        node.tag !== 'svg' &&
-        ((!slot?.managed && !(node.field && !slot)) || entry.add)) ||
-      entry.add?.tag === 'section'
+      (['text', 'link'].includes(node.kind) && node.tag !== 'svg') ||
+      entry.add?.tag === 'section' ||
+      node.ownText
     const list = node.canMove ? siblings(node) : []
     const index = list.findIndex((item) => item.id === active)
     $('parentLayer').disabled = !node.parent
@@ -696,10 +703,14 @@ export function createInspector({
     $('localCopy').hidden = !linked || localCopy || overridden
     $('customCopy').hidden = !canType || !$('localCopy').hidden
     $('customLink').hidden = node.kind !== 'link'
+    const original = node.ownText ? node.text : slot?.text || node.text
+    $('originalCopy').hidden =
+      !canType || !original || !!entry.add || !(field || overridden || slot?.omit || entry.text !== undefined)
+    if (!$('originalCopy').hidden) $('originalCopy').querySelector('p').textContent = original
     $('copyStyle').disabled = !entry.style
     $('copyStyle').textContent = 'Copy style'
     $('pasteStyle').disabled = !clipboard
-    stylesUI(node, entry)
+    stylesUI(node, entry, measurements)
     let hint = field ? 'Linked to ' + (labels[field] || 'your profile') + '.' : ''
     if (node.kind === 'link' && document.activeElement !== $('destination')) {
       $('destination').value = entry.href || ''
@@ -709,6 +720,7 @@ export function createInspector({
       const override = p.edits[active] ?? entry.text
       const value =
         override ??
+        (node.ownText ? node.text : undefined) ??
         (field && !['profile', 'link1', 'link2'].includes(field) ? p.fields[field] : undefined) ??
         node.text ??
         slot?.text ??
@@ -785,9 +797,14 @@ export function createInspector({
     return true
   }
   document.addEventListener('keydown', (e) => {
-    if (e.defaultPrevented || e.target.closest?.('input,textarea,select,[contenteditable=true]')) return
+    if (
+      e.defaultPrevented ||
+      e.target.closest?.('input:not([type=range]),textarea,select,[contenteditable=true]')
+    )
+      return
     const cmd = e.ctrlKey || e.metaKey,
       k = e.key.toLowerCase()
+    if (e.target.type === 'range' && !(cmd && (k === 'z' || k === 'y'))) return
     const key =
       cmd && k === 'z'
         ? e.shiftKey
@@ -808,6 +825,18 @@ export function createInspector({
     profile,
     hooks: {
       layers: receive,
+      measure: (id, values) => {
+        const node = nodes.get(id)
+        if (!node || id !== active || !values || typeof values !== 'object') return
+        measurements = {}
+        for (const key of [...Object.keys(styles), 'renderedWidth', 'renderedHeight']) {
+          const value = values[key]
+          if (Number.isFinite(value) && Math.abs(value) <= 100000) measurements[key] = value
+          else if (styles[key]?.[1] === 'color' && typeof value === 'string' && validStyle(key, value))
+            measurements[key] = value
+        }
+        stylesUI(node, layer(), measurements)
+      },
       shortcut,
       inspect: (id, field) => select(id, false, field),
       select: (slot, field) => {
@@ -821,6 +850,9 @@ export function createInspector({
 
 // Keep the controls mounted during continuous typing, colour and number changes.
 function styleControls(change) {
+  const size = document.createElement('span')
+  size.className = 'layerSize'
+  size.title = 'Current layout size in pixels, before scaling and rotation'
   const groups = [
     [
       'Typography',
@@ -830,8 +862,9 @@ function styleControls(change) {
     ['Media fit', 'objectFit objectPosition'],
     [
       'Size and layout',
-      'width height maxWidth minHeight display gap flexDirection justifyContent alignItems gridTemplateColumns',
+      'width height aspectRatio overflow minWidth maxWidth minHeight maxHeight display flexDirection flexWrap alignSelf justifyContent alignItems gridTemplateColumns gap',
     ],
+    ['Scale and rotation', 'scale rotate'],
     ['Padding (px)', 'paddingTop paddingRight paddingBottom paddingLeft'],
     ['Margin (px)', 'marginTop marginRight marginBottom marginLeft'],
     ['Border and corners', 'borderRadius borderWidth borderColor borderStyle'],
@@ -843,12 +876,20 @@ function styleControls(change) {
     const grid = document.createElement('div')
     grid.className = 'styleGrid'
     summary.textContent = name
+    if (name === 'Size and layout') summary.append(size)
     details.append(summary, grid)
     const inputs = []
     for (const key of keys.split(' ')) {
-      const [caption, type, max, unit, step] = styles[key]
+      const columns = key === 'gridTemplateColumns' ? Object.keys(styles[key][1]) : null
+      const [caption, type, max, unit, step] = columns
+        ? ['Columns', 1, columns.length, '', 1]
+        : key === 'fontWeight'
+          ? ['Weight', 100, 900, '', 100]
+          : styles[key]
       const label = document.createElement('label')
-      label.textContent = caption
+      const title = document.createElement('span')
+      title.textContent = caption
+      label.append(title)
       const choice = typeof type === 'object'
       const input = document.createElement(choice ? 'select' : 'input')
       input.dataset.style = key
@@ -867,39 +908,56 @@ function styleControls(change) {
         input.placeholder = 'Auto'
       }
       input.oninput = () => {
-        const value = input.value && input.value + (unit || '')
+        if (input.validity.badInput) return
+        const value = input.value && (columns ? columns[input.valueAsNumber - 1] : input.value + (unit || ''))
+        if (input.value && !value) return
         if (!value || validStyle(key, value)) change(key, value || undefined)
       }
-      const clear = button('Reset ' + caption.toLowerCase(), () => change(key, undefined))
+      const accessible =
+        key.startsWith('padding') || key.startsWith('margin')
+          ? name.replace(' (px)', '') + ' ' + caption.toLowerCase() + ' (px)'
+          : caption
+      const clear = button('Reset ' + accessible.toLowerCase(), () => change(key, undefined))
       clear.textContent = '×'
       const field = document.createElement('div')
       field.className = 'styleField'
       label.append(input)
       field.append(label, clear)
+      const slider =
+        input.type === 'number' ? pairSlider(input, { label: accessible, key, host: field }) : null
+      if (slider) field.classList.add('numericStyle')
       grid.append(field)
-      inputs.push({ key, input, clear, type, unit, field })
+      inputs.push({ key, input, clear, type, unit, field, slider, columns })
     }
     $('styleControls').append(details)
     sections.push({ details, inputs, name })
   }
-  return (node, entry) => {
+  return (node, entry, metrics) => {
+    size.textContent =
+      metrics.renderedWidth != null && metrics.renderedHeight != null
+        ? Math.round(metrics.renderedWidth) + ' × ' + Math.round(metrics.renderedHeight) + ' px'
+        : ''
     for (const { details, inputs, name } of sections) {
-      details.hidden = name === 'Media fit' ? !isMedia(node) : name === 'Typography' && isMedia(node)
-      for (const { key, input, clear, type, unit, field } of inputs) {
+      details.hidden =
+        name === 'Media fit'
+          ? !(isMedia(node) || entry.image || node.background)
+          : name === 'Typography' && isMedia(node) && !node.ownText
+      for (const { key, input, clear, type, unit, field, slider, columns } of inputs) {
         const value = entry.style?.[key]
         clear.hidden = value === undefined
         field.classList.toggle('hasValue', value !== undefined)
         const display =
           value === undefined
             ? type === 'color'
-              ? key === 'backgroundColor'
-                ? '#ffffff'
-                : '#142b3b'
+              ? metrics[key] || (key === 'backgroundColor' ? '#ffffff' : '#142b3b')
               : ''
-            : unit
-              ? value.slice(0, -unit.length)
-              : value
+            : columns
+              ? String(columns.indexOf(value) + 1)
+              : unit
+                ? value.slice(0, -unit.length)
+                : value
         updateInput(input, display)
+        slider?.(display, metrics[key])
         input.onblur = () => {
           input.value = display
         }

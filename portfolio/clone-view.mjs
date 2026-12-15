@@ -158,6 +158,7 @@ export function mountClone(host, descriptor, hooks = {}) {
         edits: project.edits || {},
         imageEdits: project.imageEdits || {},
         layers,
+        designOnly: !!descriptor.designOnly,
         inspect: !!hooks.layers,
         selected,
         editing,
@@ -170,6 +171,7 @@ export function mountClone(host, descriptor, hooks = {}) {
     if (event.source !== frame.contentWindow || event.origin !== origin) return
     const { normie, id, field } = event.data || {}
     if (normie === 'layers' && Array.isArray(event.data.layers)) hooks.layers?.(event.data.layers)
+    if (normie === 'measure' && editing && id === selected) hooks.measure?.(id, event.data.metrics)
     if (normie === 'keys' && !keys && event.ports[0] && hooks.shortcut) {
       keys = event.ports[0]
       keys.onmessage = ({ data }) => {
@@ -230,6 +232,10 @@ export function mountClone(host, descriptor, hooks = {}) {
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
     frame.referrerPolicy = 'no-referrer'
     frame.title = 'Personalized website'
+    if (descriptor.designOnly) {
+      profile.hidden = true
+      frame.style.height = '100%'
+    }
     frame.onload = (event) => {
       if (event.target !== frame) return
       loaded = true

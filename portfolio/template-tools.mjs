@@ -1,4 +1,86 @@
-import { cleanTemplateEdits, templateBounds, templateParts } from './template-model.mjs'
+import { cleanTemplateEdits, templateBounds, templateChoices, templateParts } from './template-model.mjs'
+import { pairSlider } from './sliders.mjs'
+
+const controlsByGroup = [
+  [
+    'Size and layout',
+    {
+      width: 'Width (%)',
+      height: 'Height (px)',
+      flow: 'Layout',
+      align: 'Alignment',
+      fit: 'Image fit',
+      position: 'Image position',
+      columns: 'Columns',
+      gap: 'Gap (px)',
+    },
+  ],
+  [
+    'Typography',
+    {
+      font: 'Typeface',
+      weight: 'Weight',
+      size: 'Size (px)',
+      lineHeight: 'Line height',
+      tracking: 'Tracking (px)',
+    },
+  ],
+  ['Scale and rotation', { scale: 'Scale (%)', rotate: 'Rotation (°)' }],
+  [
+    'Spacing (px)',
+    {
+      padding: 'Vertical padding',
+      paddingInline: 'Side padding',
+      marginTop: 'Top margin',
+      marginBottom: 'Bottom margin',
+    },
+  ],
+  [
+    'Colour and border',
+    {
+      background: 'Background',
+      color: 'Text colour',
+      opacity: 'Opacity (%)',
+      radius: 'Corners (px)',
+      borderWidth: 'Border (px)',
+      borderColor: 'Border colour',
+    },
+  ],
+]
+
+// Show automatically sized layers at their current dimensions. These are
+// hints only, so selecting a layer never freezes its responsive behaviour.
+function measure(node) {
+  if (!node) return {}
+  const view = node.ownerDocument.defaultView
+  const css = view.getComputedStyle(node)
+  const font = parseFloat(css.fontSize)
+  const parent = node.parentElement
+  const container = view.getComputedStyle(parent)
+  const space = parent.clientWidth - parseFloat(container.paddingLeft) - parseFloat(container.paddingRight)
+  const fullTrack = container.display === 'grid' && container.gridTemplateColumns.includes(' ')
+  const number = (property) => parseFloat(css[property]) || 0
+  return {
+    width: fullTrack || !space ? 100 : (100 * node.offsetWidth) / space,
+    renderedWidth: node.offsetWidth,
+    height: node.offsetHeight,
+    size: font,
+    weight: number('fontWeight'),
+    lineHeight: number('lineHeight') / font || 1.2,
+    tracking: number('letterSpacing'),
+    radius: number('borderTopLeftRadius'),
+    borderWidth: number('borderTopWidth'),
+    opacity: number('opacity') * 100,
+    padding: number('paddingTop'),
+    paddingInline: number('paddingLeft'),
+    marginTop: number('marginTop'),
+    marginBottom: number('marginBottom'),
+    gap: number('rowGap'),
+    columns: css.display === 'grid' ? css.gridTemplateColumns.split(' ').length : 2,
+    scale: 100,
+    rotate: 0,
+  }
+}
 
 export function templateTools({ frame, controls, getProject, record, changed, open, canEdit, orderChanged }) {
   const panel = document.createElement('div')
@@ -13,9 +95,18 @@ export function templateTools({ frame, controls, getProject, record, changed, op
       #templateInspector [data-part=hide]{margin-left:auto;color:#a73521}
       #templateInspector [data-part=hide].restore{color:#165246;background:#e5f2ee}
       #templateInspector .tools{margin-top:10px}
-      #templateInspector .settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-      #templateInspector .settings label{font-size:13px;margin:6px 0 0}
-      #templateInspector .settings input,#templateInspector .settings select{min-height:36px;margin-top:3px}
+      #templateInspector .settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start;border:0;padding:0;min-width:0;margin:16px 0}
+      #templateInspector .settings legend{font-weight:600;padding:0;margin-bottom:8px}
+      #templateInspector .templateSetting{position:relative;min-width:0}
+      #templateInspector .settings label{font-size:12px;margin:0}
+      #templateInspector .settings input:not([type=range]),#templateInspector .settings select{min-height:36px;margin-top:5px}
+      #templateInspector .settings input[type=color]{padding:2px}
+      #templateInspector .settings button{position:absolute;top:-3px;right:0;width:22px;height:22px;padding:0;font-size:17px;border:none}
+      #templateInspector .numericStyle{margin:0}
+      #templateInspector .numericStyle label{display:contents}
+      #templateInspector .settings .numericStyle input[type=number]{grid-area:1 / 2 / span 2;margin:0;padding:4px 6px;text-align:right;font-variant-numeric:tabular-nums}
+      #templateInspector .settings .numericStyle button{grid-area:1 / 3 / span 2;position:static;width:24px;min-height:32px}
+      #templateInspector .settings .layerSize{margin-left:8px}
       #templateInspector details{margin-top:12px;padding-top:12px}
       #templateInspector summary{font-weight:550}
       #templateInspector .hint{margin:8px 0 0}
@@ -37,24 +128,16 @@ export function templateTools({ frame, controls, getProject, record, changed, op
       <label data-part="static">Label<input type="text" maxlength="100" data-part="caption"></label>
       <details>
         <summary>Appearance and spacing</summary>
-        <div class="settings">
-          <label>Background<input data-style="background" type="color"></label>
-          <label>Text color<input data-style="color" type="color"></label>
-          <label>Typeface<select data-style="font"><option value="">Default</option><option value="sans">Sans serif</option><option value="serif">Serif</option><option value="mono">Mono</option></select></label>
-          <label>Alignment<select data-style="align"><option value="">Default</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
-          <label>Size (px)<input data-style="size" type="number" placeholder="Auto"></label>
-          <label>Weight<select data-style="weight"><option value="">Default</option><option value="300">Light</option><option value="400">Regular</option><option value="500">Medium</option><option value="600">Semibold</option><option value="700">Bold</option><option value="900">Black</option></select></label>
-          <label>Padding (px)<input data-style="padding" type="number" placeholder="Auto"></label>
-          <label>Corners (px)<input data-style="radius" type="number" placeholder="Auto"></label>
-          <label>Width (%)<input data-style="width" type="number" placeholder="Auto"></label>
-        </div>
         <button class="quiet" type="button" data-part="reset">Reset appearance</button>
       </details>
     </div>`
   document.getElementById('profile').before(panel)
   const get = (key) => panel.querySelector('[data-part="' + key + '"]')
   const list = get('list')
-  const settings = panel.querySelectorAll('[data-style]')
+  const size = document.createElement('span')
+  size.className = 'layerSize'
+  size.title = 'Current layout size in pixels, before scaling and rotation'
+  const settings = []
   let selected = '',
     mounted,
     generation,
@@ -71,7 +154,10 @@ export function templateTools({ frame, controls, getProject, record, changed, op
     changed()
   }
   function update(key, value) {
-    apply({ ...current(), [key]: value }, key)
+    const next = { ...current(), [key]: value }
+    if (key === 'columns' && value) next.flow = 'grid'
+    if (key === 'flow' && value !== 'grid') delete next.columns
+    apply(next, key)
   }
   function sectionStep(direction) {
     const node = target()
@@ -97,7 +183,8 @@ export function templateTools({ frame, controls, getProject, record, changed, op
     requestAnimationFrame(() => target()?.scrollIntoView({ block: 'nearest' }))
   }
   function colors(node, key) {
-    const property = key === 'background' ? 'backgroundColor' : 'color'
+    const property =
+      key === 'background' ? 'backgroundColor' : key === 'borderColor' ? 'borderTopColor' : 'color'
     for (let el = node; el; el = el.parentElement) {
       const color = el.ownerDocument.defaultView.getComputedStyle(el)[property]
       const rgb = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/)
@@ -113,19 +200,51 @@ export function templateTools({ frame, controls, getProject, record, changed, op
     const theme = getProject().theme
     return key === 'background' ? theme.background : theme.ink
   }
-  for (const input of settings) {
-    const key = input.dataset.style
-    if (input.type === 'number') {
-      const [min, max] = templateBounds[key]
-      input.min = min
-      input.max = max
-      input.onblur = () => (input.value = current()[key] ?? '')
+  for (const [title, fields] of controlsByGroup) {
+    const group = document.createElement('fieldset')
+    group.className = 'settings'
+    const legend = document.createElement('legend')
+    legend.textContent = title
+    if (title === 'Size and layout') legend.append(size)
+    group.append(legend)
+    for (const [key, caption] of Object.entries(fields)) {
+      const host = document.createElement('div')
+      host.className = 'templateSetting'
+      const label = document.createElement('label')
+      const text = document.createElement('span')
+      text.textContent = caption
+      label.append(text)
+      const choices = templateChoices[key]
+      const input = document.createElement(choices ? 'select' : 'input')
+      input.dataset.style = key
+      if (choices) {
+        input.add(new Option('Default', ''))
+        for (const [value, name] of Object.entries(choices)) input.add(new Option(name, value))
+      } else if (templateBounds[key]) {
+        const [min, max, step = 1] = templateBounds[key]
+        Object.assign(input, { type: 'number', min, max, step, placeholder: 'Auto' })
+        input.onblur = () => (input.value = current()[key] ?? '')
+      } else input.type = 'color'
+      input.oninput = () => {
+        if (!input.validity.valid) return
+        update(key, input.type === 'number' && input.value ? input.valueAsNumber : input.value)
+      }
+      const reset = document.createElement('button')
+      reset.type = 'button'
+      reset.textContent = '×'
+      reset.setAttribute('aria-label', 'Reset ' + caption.toLowerCase())
+      reset.onclick = () => update(key, undefined)
+      label.append(input)
+      host.append(label, reset)
+      const slider =
+        input.type === 'number'
+          ? pairSlider(input, { key, label: title === 'Spacing (px)' ? caption + ' (px)' : caption, host })
+          : null
+      if (slider) host.classList.add('styleField', 'numericStyle')
+      settings.push({ host, input, key, reset, slider })
+      group.append(host)
     }
-    input.oninput = () => {
-      if (input.validity.badInput) return
-      const value = input.value && templateBounds[key] ? Number(input.value) : input.value
-      update(key, value)
-    }
+    get('reset').before(group)
   }
 
   // Keep the original field and upload handlers, including their validation
@@ -158,12 +277,17 @@ export function templateTools({ frame, controls, getProject, record, changed, op
     const node = target()
     node?.setAttribute('data-part-current', '')
     const style = current()
-    get('parent').hidden = !part.parent || !list.querySelector('option[value="' + part.parent + '"]')
-    if (part.parent) get('parent').textContent = '↑ ' + templateParts[part.parent].label
+    const parent = node?.parentElement?.closest('[data-template-part]')?.dataset.templatePart || part.parent
+    get('parent').hidden = !parent || !list.querySelector('option[value="' + parent + '"]')
+    if (parent) {
+      get('parent').textContent = '↑ ' + templateParts[parent].label
+      get('parent').onclick = () => choose(parent)
+    }
     get('up').hidden = get('down').hidden = node?.localName !== 'section'
     get('up').disabled = !sectionStep(-1)
     get('down').disabled = !sectionStep(1)
     get('hide').textContent = style.hidden ? 'Restore' : 'Hide'
+    get('hide').hidden = selected === 'page'
     get('hide').classList.toggle('restore', !!style.hidden)
     get('static').hidden = !part.copy
     if (part.copy && document.activeElement !== get('caption')) {
@@ -171,14 +295,24 @@ export function templateTools({ frame, controls, getProject, record, changed, op
       get('caption').placeholder = part.copy
     }
     const media = ['portrait', 'photo1', 'photo2'].includes(part.field)
-    for (const input of settings) {
-      const key = input.dataset.style
-      input.parentElement.hidden =
-        key === 'width'
-          ? !media
-          : ['color', 'font', 'weight', 'size', 'align'].includes(key) && (media || part.group)
-      if (input.parentElement.hidden || document.activeElement === input) continue
-      input.value = style[key] ?? (input.type === 'color' ? colors(node, key) : '')
+    const measured = measure(node)
+    size.textContent = node ? measured.renderedWidth + ' × ' + measured.height + ' px' : ''
+    const image = media && (node?.matches('img') || node?.querySelector('img'))
+    for (const { host, input, key, reset, slider } of settings) {
+      host.hidden =
+        (['fit', 'position'].includes(key) && !image) ||
+        (['font', 'weight', 'size', 'tracking', 'lineHeight'].includes(key) && (media || part.group)) ||
+        (key === 'color' && media) ||
+        (['flow', 'gap', 'columns'].includes(key) && !part.group) ||
+        (key === 'columns' && selected !== 'cards' && style.flow !== 'grid')
+      if (host.hidden) continue
+      reset.hidden = style[key] === undefined
+      const value = style[key] ?? (input.type === 'color' ? colors(node, key) : '')
+      if (document.activeElement !== input) input.value = value
+      slider?.(value, measured[key])
+    }
+    for (const group of panel.querySelectorAll('.settings')) {
+      group.hidden = !group.querySelector('.templateSetting:not([hidden])')
     }
     get('reset').disabled = !Object.keys(style).some((key) => key !== 'hidden' && key !== 'text')
   }
@@ -193,10 +327,13 @@ export function templateTools({ frame, controls, getProject, record, changed, op
     }
     target()?.scrollIntoView({ block: 'nearest' })
   }
+  // The phone toggle can change wrapping and automatic size without an edit.
+  new ResizeObserver(() => {
+    if (selected && !panel.hidden) sync()
+  }).observe(frame)
   list.onchange = () => choose(list.value)
   get('caption').oninput = (e) => update('text', e.target.value)
   get('clear').onclick = () => choose('')
-  get('parent').onclick = () => choose(templateParts[selected].parent)
   get('up').onclick = () => move(-1)
   get('down').onclick = () => move(1)
   get('restore').onclick = () => {

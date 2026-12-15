@@ -21,6 +21,22 @@ main:has(#complete:not([hidden])) {
   font-size: 15px;
   margin-bottom: 2px;
 }
+#resultActions {
+  display: flex;
+  align-items: center;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+#resultActions .studioLink {
+  margin: 0;
+  min-height: 38px;
+}
+#editDesign {
+  font-size: 14px;
+  min-height: 38px;
+  padding: 8px 15px;
+}
 #fastDownload {
   position: absolute;
   right: 0;
@@ -306,8 +322,10 @@ main:has(#complete:not([hidden])) {
     display: inline-flex;
     min-height: 38px;
     padding: 8px 13px;
-    margin-top: 15px;
     font-size: 14px;
+  }
+  #resultActions {
+    gap: 6px 12px;
   }
   #complete .tick {
     height: 36px;

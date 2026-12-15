@@ -64,7 +64,9 @@ const fixture = zipSync({
       '<img src="/cover.svg" loading="lazy" data-lazy-src="/cover.svg" alt="Cover" width="100" height="100"></picture>' +
       '<svg viewBox="1 2 80 110" width="80" height="110"><rect width="100%" height="100%" fill="purple"/></svg>' +
       '<figure style="background-image:url(/cover.svg);height:80px"><p>Gallery</p></figure>' +
-      '<section aria-label="Showreel"><video muted loop></video><p>Project video</p></section></main></body></html>',
+      '<section aria-label="Showreel"><video muted loop></video><p>Project video</p></section>' +
+      '<div class="projects"><article><h3>First film</h3><p>Editing</p></article>' +
+      '<article id="spare"><h3>Second film</h3><p>Sound</p></article></div></main></body></html>',
   ),
   'public/cover.svg': strToU8(
     '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="orange"/></svg>',
@@ -89,6 +91,72 @@ async function expectText(locator, value) {
 }
 function playback(page) {
   return page.frameLocator('iframe[title="Personalized website"]')
+}
+async function checkLayerSliders(page, scene) {
+  const controls = page.locator('#styleControls')
+  const heading = scene.locator('h1')
+  const original = await heading.evaluate((el) => ({
+    size: parseFloat(getComputedStyle(el).fontSize),
+    width: el.offsetWidth,
+  }))
+  const typography = controls.locator('summary').filter({ hasText: 'Typography' })
+  await typography.click()
+  const font = controls.locator('[data-slider=fontSize]')
+  await controls.locator('[data-style=fontSize][placeholder="' + original.size + '"]').waitFor()
+  assert.equal(await font.inputValue(), String(original.size))
+  await font.press('ArrowRight')
+  await scene.locator('h1[style*="font-size: ' + (original.size + 1) + 'px"]').waitFor()
+  assert.equal(await controls.locator('[data-style=fontSize]').inputValue(), String(original.size + 1))
+  await controls.getByRole('button', { name: 'Reset size (px)', exact: true }).click()
+  await scene.locator('h1:not([style*="font-size"])').waitFor()
+  assert.equal(await heading.evaluate((el) => parseFloat(getComputedStyle(el).fontSize)), original.size)
+  await typography.click()
+
+  const layout = controls.locator('summary').filter({ hasText: 'Size and layout' })
+  await layout.click()
+  const width = controls.locator('[data-style=width]')
+  const slider = controls.locator('[data-slider=width]')
+  await controls.locator('[data-style=width][placeholder="100"]').waitFor()
+  assert.equal(await width.inputValue(), '')
+  await slider.scrollIntoViewIfNeeded()
+  const box = await slider.boundingBox()
+  const y = box.y + box.height / 2
+  const expectWidth = async (value) => {
+    const selector = value ? 'h1[style*="width: ' + value + '%"]' : 'h1:not([style*="width:"])'
+    await scene.locator(selector).waitFor()
+    await page.waitForFunction(
+      (value) => document.querySelector('#styleControls [data-slider=width]').value === (value || '100'),
+      value,
+    )
+    assert.equal(await width.inputValue(), value)
+    const pixels = await heading.evaluate((el) => el.offsetWidth)
+    assert.ok(Math.abs(pixels - (original.width * Number(value || 100)) / 100) <= 1)
+  }
+  await page.mouse.move(box.x + box.width - 8, y)
+  await page.mouse.down()
+  let finalWidth
+  try {
+    await page.mouse.move(box.x + box.width * 0.75, y, { steps: 5 })
+    const intermediate = await slider.inputValue()
+    assert.ok(Number(intermediate) < 90)
+    await expectWidth(intermediate)
+    // Pause on the thumb past the keyboard edit coalescing interval. The
+    // preview should keep rendering and one Undo must reverse the entire drag.
+    await page.waitForTimeout(800)
+    await page.mouse.move(box.x + box.width * 0.4, y, { steps: 5 })
+    finalWidth = await slider.inputValue()
+    assert.ok(Number(finalWidth) < Number(intermediate))
+    await expectWidth(finalWidth)
+  } finally {
+    await page.mouse.up()
+  }
+  await page.click('#undo')
+  await expectWidth('')
+  await page.click('#redo')
+  await expectWidth(finalWidth)
+  await controls.getByRole('button', { name: 'Reset width (%)', exact: true }).click()
+  await expectWidth('')
+  await layout.click()
 }
 async function checkScene(frame, headline, note) {
   await expectText(frame.locator('header strong'), 'Morgan Lane')
@@ -154,9 +222,19 @@ test(
         const author = elements.find((el) => el.tag === 'strong')
         const title = elements.find((el) => el.tag === 'h1')
         const contact = elements.find((el) => el.tag === 'a')
+        const work = elements.find((el) => el.text === 'First film')
+        const details = elements.find((el) => el.text === 'Editing')
+        const spare = elements.find((el) => el.text === 'Second film')
         return {
-          fields: { name, headline, email: 'writer@example.org' },
-          bindings: { [author.id]: 'name', [title.id]: 'headline', [contact.id]: 'email' },
+          fields: { name, headline, email: 'writer@example.org', title1: 'Atlas', body1: 'A walking map' },
+          bindings: {
+            [author.id]: 'name',
+            [title.id]: 'headline',
+            [contact.id]: 'email',
+            [work.id]: 'title1',
+            [details.id]: 'body1',
+          },
+          omit: [spare.id],
           questions: [
             { field: 'profile', question: 'Which public profile should appear?' },
             { field: 'link1', question: 'Which first project URL should appear?' },
@@ -190,6 +268,10 @@ test(
     assert.equal(matches, 1)
     const scene = playback(owner)
     const first = await checkScene(scene, 'Designer', 'Studio notes')
+    await expectText(scene.locator('.projects article:first-child h3'), 'Atlas')
+    await scene.locator('#spare h3[data-normie-removed]').waitFor({ state: 'attached' })
+    await scene.locator('#spare p').waitFor({ state: 'hidden' })
+    assert.equal(await scene.locator('#spare h3').textContent(), 'Second film')
     assert.ok(first.animated && first.mount)
     assert.equal(first.taps, '0')
     await scene.locator('button').click()
@@ -209,6 +291,7 @@ test(
     const note = 'Local notes <em>only</em>'
     await owner.fill('[name="headline"]', title)
     await expectText(scene.locator('h1'), title)
+    await checkLayerSliders(owner, scene)
     await scene.locator('.note').click()
     await owner.waitForFunction(() => document.querySelector('#replacement').value === 'Studio notes')
     await owner.fill('#replacement', note)
@@ -308,7 +391,7 @@ test(
     await owner.click('#backLayers')
     await owner.fill('#layerSearch', '')
     await owner.click('[data-filter=hidden]')
-    await owner.locator('.layerRow.isRemoved .layerPick').click()
+    await owner.locator('.layerRow.isRemoved .layerPick').filter({ hasText: 'Showreel' }).click()
     await owner.click('#removeLayer')
     await scene.locator('section').waitFor()
     await owner.click('#moveEarlier')
@@ -320,7 +403,8 @@ test(
     await owner.fill('#replacement', 'Read the case study')
     await owner.fill('#destination', 'https://example.org/work')
     await owner.locator('#styleControls summary').filter({ hasText: 'Typography' }).click()
-    await owner.fill('[data-style=fontSize]', '23')
+    await owner.fill('#styleControls [data-style=fontSize]', '23')
+    assert.equal(await owner.inputValue('#styleControls [data-slider=fontSize]'), '23')
     await scene.locator('section + a[data-normie-added] + figure').waitFor()
     await owner.click('#undo')
     await owner.click('#redo')
@@ -380,6 +464,7 @@ test(
     assert.doesNotMatch(await visitor.content(), /Private referee/)
     const publicScene = playback(visitor)
     const live = await checkScene(publicScene, title, note)
+    await publicScene.locator('#spare h3[data-normie-removed]').waitFor({ state: 'attached' })
     assert.ok(live.animated && live.mount !== first.mount)
     const sceneBox = await visitor.locator('iframe').boundingBox()
     const profileBox = await visitor.locator('.profile').boundingBox()

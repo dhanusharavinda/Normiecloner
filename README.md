@@ -29,12 +29,21 @@ Open [Portfolio studio](http://127.0.0.1:4177/studio). The local interactive bui
 4. Choose **Edit portfolio**. On a clone, use **Inspect** to click a layer, or search **Layers** for a section, image, video or phrase. Choose **Select parent** to edit the surrounding layout. Use **Interact** to try the site's controls. Check the full width and phone previews.
 5. Review the original text, links and artwork that remain. Use **Review and publish** to create a link. Later edits stay in the local draft until you publish changes to the same address.
 
+### Reopening saved projects
+
+Open [Downloads](http://127.0.0.1:4177/dashboard). **Preview** plays the saved ZIP locally. **Edit** opens the layer inspector for an interactive build. You can try changes to the design before adding a résumé. The first publication requires a completed match. Previewing, editing and reopening an existing match use no credits.
+
+On this device, Studio saves design and portfolio drafts separately in the browser, keyed by owner and the contents of the ZIP. Two captures of one site can have different edits. Use the same browser profile to reopen them. A completed match keeps changes you made to the design. **Rematch résumé** begins a fresh match from the saved design and costs one credit on completion. Publishing again updates the public site.
+
+Matching considers the source wording, nearby headings, controls, and project cards. The model can adapt phrasing to the design using résumé evidence. Select an edited text layer and expand **Original text** to compare. Check facts and links before publishing. Identical alternate layouts can share a field. Studio matches up to two projects. When it recognises a project list, it hides unused sibling content in **Layers** under **Removed**. Check any remaining artwork and sections yourself.
+
 ### Editing layers
 
 - **Remove** takes a layer and its children out of the layout. Use **Layers** then **Removed** to restore them. The eye button toggles the same setting. Removal is reversible and does not erase original assets or private details from the saved project. Clear information you do not want to share before publishing.
 - Drag a layer within its group or use the up and down arrows. **+ Add** inserts a heading, text, link, section, image or video after the selected layer. A clone can have up to 40 added blocks. The navigator shows up to 750 layers at once and prioritizes selected and edited items.
 - Edit a linked field across the portfolio, or choose **Edit only this layer**. Changes to fonts, colours, borders, alignment, spacing, size and layout appear in the preview. Copy and paste custom styles between layers. Visitors open custom web links through the profile panel.
 - Switching between desktop and phone widths restarts the clone preview so animations can initialise for that screen size. Your edits and undo history stay in the editor.
+- Use the **Size and layout** sliders or type a precise number. The preview reports the rendered size, and grey values show measured defaults where available. One drag makes one undo step. Reset an individual value with its × button. Templates have paired sliders and number fields under **Appearance and spacing**.
 - Select media and upload a JPEG, PNG or WebP up to 10 MB, or reuse a portrait or project photo. Studio compresses images in the browser with a total image budget of roughly 1 MB after compression. **Hide this image** preserves the space while **Remove** collapses it.
 - Replace videos with a still image or a browser-compatible MP4 or WebM up to 20 MiB. Choose controls, looping, mute and autoplay. Each owner can store up to 16 uploads totalling 80 MiB. Unpublished uploads expire after seven days without use. The media player supports seeking.
 - Use Ctrl or Command with Z to undo and Shift with that combination to redo. While inspecting, Escape returns to Layers, Alt+Up selects the parent and Delete removes the selection. Shortcuts leave typing controls alone.
@@ -89,7 +98,9 @@ Use trusted public sites you have permission to copy. Captures can include execu
 
 ## In-app preview
 
-New builds open a preview on the result screen. To reopen a saved project, select it in Downloads and click **Open preview**. Only open captures from sites you trust.
+New builds open a preview on the result screen. To reopen a saved project, use **Preview** in Downloads or select the project title and click **Open preview**. Expired preview sessions reconnect when you return or restart playback. Only open captures from sites you trust.
+
+New captures recognise VRM avatar assets. For the older Samsy capture missing its avatar, Normie labels the saved canvas artwork as a still preview. The image is replaceable in the editor. Rebuild to attempt a new capture of the live 3D scene.
 
 Choose **Interactive** for sites that draw their interface with JavaScript or WebGL. Normie links saved entry scripts, module imports, styles, fonts and scene files to the local archive. It waits for recently loaded models and textures before comparing frames. A successful compilation alone cannot confirm that a page rendered. Check the playback errors and compare the screenshots, especially on sites with randomized or timed animation.
 

@@ -43,6 +43,10 @@
                   <select id="savedClone">
                     <option value="">Choose a build</option>
                   </select>
+                  <div id="savedActions" hidden>
+                    <a id="openSaved" href="/dashboard" target="_blank" rel="noopener">Preview ↗</a>
+                    <button id="editSaved" type="button">Edit design</button>
+                  </div>
                 </div>
                 <label for="template">Or start with a template</label>
                 <select id="template">
@@ -59,6 +63,7 @@
                 <div id="sourceInfo"></div>
               </div>
               <div id="upload" hidden>
+                <button id="editDesign" type="button" hidden>Edit design first</button>
                 <h2>Add your résumé</h2>
                 <p>AI will match your details to the elements in this design.</p>
                 <label class="upload" for="file">
@@ -120,9 +125,11 @@
             <h2 id="detailsHeading">Portfolio details</h2>
             <p id="questions"></p>
             <div id="elementEditor" hidden>
+              <p class="hint" id="designNotice" hidden></p>
               <div class="layerTop">
                 <button id="allLayers" type="button" aria-pressed="true">Layers</button>
                 <button id="profileTab" type="button" aria-pressed="false">Profile</button>
+                  <button id="rematch" type="button" hidden>Rematch résumé</button>
               </div>
               <div id="layerBrowser">
                 <div class="layerHeading">
@@ -234,6 +241,10 @@
                     />
                     <p class="hint" id="linkInfo">Visitors open this link from the profile panel.</p>
                   </div>
+                  <details id="originalCopy" hidden>
+                    <summary>Original text</summary>
+                    <p dir="auto"></p>
+                  </details>
                   <div id="styleControls"></div>
                   <div class="styleTools">
                     <button id="copyStyle">Copy style</button><button id="pasteStyle">Paste style</button>

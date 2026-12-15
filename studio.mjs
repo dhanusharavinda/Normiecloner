@@ -8,7 +8,7 @@ import { mountClone } from './portfolio/clone-view.mjs'
 import { gzipSync } from 'node:zlib'
 import { minify } from 'terser'
 import { createAuth } from './studio-auth.mjs'
-import { cloneReader } from './portfolio-source.mjs'
+import { cloneReader, archiveDigest } from './portfolio-source.mjs'
 import { createFlow } from './portfolio-flow.mjs'
 import { animatePortrait } from './portfolio/portrait.mjs'
 import { hasScene } from './portfolio/layout.mjs'
@@ -41,6 +41,8 @@ const files = {
   '/studio/template-model.mjs': 'portfolio/template-model.mjs',
   '/studio/template-tools.mjs': 'portfolio/template-tools.mjs',
   '/studio/layers.mjs': 'portfolio/layers.mjs',
+  '/studio/sliders.mjs': 'portfolio/sliders.mjs',
+  '/studio/saved-builds.mjs': 'portfolio/saved-builds.mjs',
   '/studio/inspector.mjs': 'portfolio/inspector.mjs',
   '/studio/inspector.css': 'portfolio/inspector.css',
   '/studio/render.mjs': 'portfolio/render.mjs',
@@ -125,7 +127,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
     CREATE INDEX IF NOT EXISTS receipt_period ON import_receipts(owner,month);
     CREATE TABLE IF NOT EXISTS sites(owner TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, version TEXT NOT NULL,
       project TEXT NOT NULL, html BLOB NOT NULL, packed BLOB NOT NULL);`)
-  const auth = createAuth(db, { hosted })
+  const auth = createAuth(db, { hosted, qa: base.port === '4187' })
   const used = db.prepare('SELECT COUNT(*) AS used FROM import_receipts WHERE owner=? AND month=?')
   const credited = db.prepare('SELECT 1 FROM import_receipts WHERE owner=? AND request=?')
   const spend = db.prepare('INSERT INTO import_receipts VALUES (?,?,?)')
@@ -145,6 +147,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const flow = createFlow({
     read: read || cloneReader({ hosted, domain, directory, resolveArchive }),
     saveClone: clones.saveClone,
+    stageClone: clones.stage,
     hosted,
     mapper,
     left,
@@ -280,6 +283,17 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         return json(job)
       }
       if (get) return res.writeHead(404).end()
+      if (action === 'saved' && !hosted && resolveArchive) {
+        const { file } = await readBody(req, 2048)
+        if (typeof file !== 'string' || !/^[\w.-]+\.zip$/.test(file)) fail(400, 'Choose a saved ZIP.')
+        let archive
+        try {
+          archive = await archiveDigest(resolveArchive(file))
+        } catch {
+          fail(404, 'This ZIP is no longer available. Choose a different saved build.')
+        }
+        return json({ archive, matched: clones.matched(owner, archive) })
+      }
       if (action === 'video') {
         const generation = url.searchParams.get('generation')
         clones.lookup(owner, generation)
@@ -316,7 +330,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       }
       if (!project.fields.name || !project.fields.headline)
         fail(400, 'Add your name and headline before publishing.')
-      if (!previous && (!project.generation || !credited.get(owner, project.generation)))
+      if ((!previous || project.clone) && (!project.generation || !credited.get(owner, project.generation)))
         fail(409, 'Generate a portfolio with your résumé before publishing.')
       if (project.clone) {
         const content = clones.lookup(owner, project.generation)

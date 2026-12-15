@@ -47,7 +47,27 @@ function designs(read) {
   }
 }
 
-export function createFlow({ read, hosted, mapper, left, spend, credited, month, saveClone }) {
+// A list with two matched projects and six old cards should not present
+// the other four as the applicant's work. Restrict this to measured siblings
+// of a project title chosen by the model. Leave all other lists alone.
+function spareProjectLayers(elements, bindings, fields, edits) {
+  const lists = new Set(),
+    occupied = new Set(),
+    layers = {}
+  for (const { id, group, collection, section } of elements) {
+    if (!group || !collection || section !== 'projects') continue
+    const key = bindings[id]
+    if (/^title[12]$/.test(key) && fields[key]) lists.add(collection)
+    if (fields[key] || edits[id]) occupied.add(group)
+  }
+  for (const { id, group, collection, section, control } of elements) {
+    if (!group || !lists.has(collection) || occupied.has(group) || control || section !== 'projects') continue
+    layers[id] = { hidden: true }
+  }
+  return Object.keys(layers).length ? layers : undefined
+}
+
+export function createFlow({ read, hosted, mapper, left, spend, credited, month, saveClone, stageClone }) {
   const sources = new Map(),
     jobs = new Map(),
     readDesign = designs(read)
@@ -68,7 +88,8 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
     if (credited.get(owner, body.requestId)) fail(409, 'This request has already completed.')
     if (last?.state === 'working') fail(409, 'Your previous request is still running.')
     if (!last && jobs.size >= 256) fail(429, 'Too many requests. Try again shortly.')
-    if (!left(owner)) fail(429, 'All 10 credits used. You can still edit and publish.')
+    if (!left(owner) && !(!hosted && stage === 'prepare' && body.file && stageClone))
+      fail(429, 'All 10 credits used. You can still edit and publish.')
   }
 
   function run(owner, body, stage, status, task) {
@@ -130,12 +151,29 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
             job.status = status
           })
       const { host, elements, preview } = design
-      sources.set(owner, { id: job.id, design, expires: Date.now() + ttl, round: 0 })
+      const staged = !hosted && file && design.archive && stageClone ? stageClone(owner, design) : null
+      sources.set(owner, {
+        id: job.id,
+        generation: staged?.generation || job.id,
+        design: staged ? { ...design, elements: staged.elements } : design,
+        expires: Date.now() + ttl,
+        round: 0,
+      })
       Object.assign(job, {
         state: 'ready',
         host,
-        count: elements.length,
+        count: staged?.elements.length ?? elements.length,
         ...(design.review ? { review: true } : {}),
+        ...(staged
+          ? {
+              saved: {
+                generation: staged.generation,
+                archive: design.archive,
+                theme: design.theme,
+                still: !!design.still,
+              },
+            }
+          : {}),
         template: design.template,
         file: design.file,
         preview: preview ? 'data:image/jpeg;base64,' + preview.toString('base64') : undefined,
@@ -221,7 +259,22 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
             new MatchingError('AI could not identify your name and headline. Check those lines and retry.'),
             { status: 502 },
           )
-        if (!Object.keys(result.bindings || {}).length)
+        const bindings = result.bindings || {}
+        const editable = new Set(
+          design.elements.filter((e) => e.kind === 'text' || e.kind === 'link').map((e) => e.id),
+        )
+        const edits = Object.fromEntries(
+          Object.entries(result.edits || {}).filter(
+            ([id, text]) =>
+              editable.has(id) &&
+              typeof text === 'string' &&
+              text.trim() &&
+              text.length <= 2000 &&
+              !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text),
+          ),
+        )
+        const matches = new Set([...Object.keys(bindings), ...Object.keys(edits)]).size
+        if (!Object.keys(bindings).length && !(design.archive && matches))
           throw Object.assign(
             new MatchingError(
               'AI found no suitable elements to edit. Retry the match or choose a different design.',
@@ -233,15 +286,28 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
         const reconstruct = design.template === undefined && !design.archive
         const layout = reconstruct ? mappedLayout(design.elements, result.bindings, design.theme) : undefined
         if (reconstruct && !layout?.length) throw Error('Empty layout')
+        const layers = design.archive
+          ? spareProjectLayers(design.elements, bindings, fields, edits)
+          : undefined
         const project = cleanProject({
           fields,
           theme: design.theme,
           layout,
-          generation: source.id,
+          edits,
+          layers,
+          generation: source.generation,
           clone: !!design.archive,
         })
         try {
-          if (project.clone) saveClone(owner, source.id, period, design, result.bindings, result.omit)
+          if (project.clone)
+            saveClone(
+              owner,
+              source.generation,
+              period,
+              design,
+              bindings,
+              result.omit?.filter((id) => !layers?.[id]),
+            )
           else spend.run(owner, source.id, period)
         } catch {
           throw Object.assign(
@@ -254,7 +320,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
           state: 'done',
           project,
           template: design.template,
-          matches: Object.keys(result.bindings).length,
+          matches,
           remaining: left(owner),
         })
       },

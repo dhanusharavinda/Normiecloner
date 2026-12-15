@@ -15,21 +15,83 @@ const type = {
 function templateStyles(edits) {
   const rules = []
   for (const [id, style] of Object.entries(cleanTemplateEdits(edits))) {
+    const selector = templateParts[id].selector
     const declarations = []
     const set = (key, value) => declarations.push(key + ':' + value + '!important')
     if (style.font) set('font-family', type[style.font])
     if (style.size) set('font-size', style.size + 'px')
     if (style.weight) set('font-weight', style.weight)
+    if (style.lineHeight) set('line-height', style.lineHeight)
+    if (style.tracking !== undefined) set('letter-spacing', style.tracking + 'px')
     if (style.align) {
       set('text-align', style.align)
       set('margin-inline', { left: '0 auto', center: 'auto', right: 'auto 0' }[style.align])
     }
     if (style.color) set('color', style.color)
     if (style.background) set('background-color', style.background)
-    if (style.padding !== undefined) set('padding-block', style.padding + 'px')
-    if (style.radius !== undefined) set('border-radius', style.radius + 'px')
-    if (style.width) set('width', style.width + '%')
-    if (declarations.length) rules.push(templateParts[id].selector + '{' + declarations.join(';') + '}')
+    if (style.opacity !== undefined) set('opacity', style.opacity / 100)
+    if (style.scale !== undefined) set('scale', style.scale + '%')
+    if (style.rotate !== undefined) set('rotate', style.rotate + 'deg')
+    if (style.borderColor) set('border-color', style.borderColor)
+    if (style.borderWidth !== undefined) set('border-style', 'solid')
+    for (const [property, css] of Object.entries({
+      padding: 'padding-block',
+      paddingInline: 'padding-inline',
+      marginTop: 'margin-top',
+      marginBottom: 'margin-bottom',
+      radius: 'border-radius',
+      borderWidth: 'border-width',
+      gap: 'gap',
+    })) {
+      if (style[property] !== undefined) set(css, style[property] + 'px')
+    }
+    if (style.width) {
+      set('width', style.width + '%')
+      set('max-width', '100%')
+    }
+    if (style.height) {
+      set('height', style.height + 'px')
+      set('min-height', '0')
+      if (!/^(photo[12]|portrait)$/.test(id)) set('overflow', 'auto')
+    }
+    // Links in the contact section are inline by default, so the browser
+    // ignores dimensions and vertical margins until they generate a box.
+    if (
+      (id === 'email' || id === 'profile') &&
+      (style.width ||
+        style.height ||
+        style.marginTop !== undefined ||
+        style.marginBottom !== undefined ||
+        style.scale !== undefined ||
+        style.rotate !== undefined ||
+        style.align)
+    )
+      set('display', 'inline-block')
+    if (style.flow === 'grid') {
+      set('display', 'grid')
+      set('grid-template-columns', 'repeat(' + (style.columns || 2) + ',minmax(0,1fr))')
+    } else if (style.flow) {
+      set('display', 'flex')
+      set('flex-direction', style.flow === 'row' ? 'row' : 'column')
+      set('flex-wrap', style.flow === 'row' ? 'wrap' : 'nowrap')
+      set('align-items', 'stretch')
+      set('justify-content', 'flex-start')
+    } else if (style.gap !== undefined && id !== 'header' && id !== 'footer') {
+      // Block sections need a layout context for gaps. Keep the template's
+      // grid columns on wide screens and its single-column phone layout.
+      set('display', 'grid')
+      rules.push('@media(max-width:680px){' + selector + '{grid-template-columns:minmax(0,1fr)!important}}')
+    }
+    const fit = []
+    if (style.fit) fit.push('object-fit:' + style.fit + '!important')
+    if (style.position) fit.push('object-position:' + style.position + '!important')
+    if (fit.length) {
+      declarations.push(...fit)
+      if (id === 'portrait') rules.push(selector + ' img{' + fit.join(';') + '}')
+    }
+    if (declarations.length) rules.push(selector + '{' + declarations.join(';') + '}')
+    if (id === 'cards' && (style.flow || style.gap !== undefined))
+      rules.push(selector + ' > article+article{margin-top:0}')
   }
   return rules.join('\n')
 }
@@ -180,20 +242,22 @@ export function markup(project, preview = false) {
     ['photo', 'title', 'body']
       .map((prefix) => prefix + n)
       .find((key) => layout.some((el) => el.field === key)) || 'title' + n
-  const projects = (mapped ? visualOrder(layout, [card(1), card(2)]).map((key) => key.at(-1)) : [1, 2])
-    .map((n) => {
-      if (!show('project' + n)) return ''
-      const title = show('title' + n) && value('title' + n)
-      const description = show('body' + n) && value('body' + n)
-      const content = arranged({
-        ['photo' + n]: picture('photo' + n, value('alt' + n)),
-        ['title' + n]: title && `<h3${source('title' + n)}>${title}</h3>`,
-        ['body' + n]: description && `<p${source('body' + n)}>${description}</p>`,
-        ['link' + n]: anchor('link' + n),
+  const projects =
+    show('cards') &&
+    (mapped ? visualOrder(layout, [card(1), card(2)]).map((key) => key.at(-1)) : [1, 2])
+      .map((n) => {
+        if (!show('project' + n)) return ''
+        const title = show('title' + n) && value('title' + n)
+        const description = show('body' + n) && value('body' + n)
+        const content = arranged({
+          ['photo' + n]: picture('photo' + n, value('alt' + n)),
+          ['title' + n]: title && `<h3${source('title' + n)}>${title}</h3>`,
+          ['body' + n]: description && `<p${source('body' + n)}>${description}</p>`,
+          ['link' + n]: anchor('link' + n),
+        })
+        return content ? `<article data-number="${n}">${content}</article>` : ''
       })
-      return content ? `<article data-number="${n}">${content}</article>` : ''
-    })
-    .join('')
+      .join('')
   const heading = (key) => (show(key) ? `<h2>${caption(key)}</h2>` : '')
   const detail = (key) =>
     show(key + 'Block') &&
@@ -213,7 +277,9 @@ export function markup(project, preview = false) {
   const contacts = arranged({ email: contact, profile: anchor('profile') })
   const blocks = {
     intro: intro(
-      (leadContent ? `<div>${leadContent}</div>` : '') + (t.layout === 'grid' ? summary : '') + art,
+      (show('introCopy') && leadContent ? `<div>${leadContent}</div>` : '') +
+        (t.layout === 'grid' ? summary : '') +
+        art,
     ),
     projects:
       show('projects') &&
@@ -259,8 +325,8 @@ export function markup(project, preview = false) {
       : ''
     blocks.intro =
       show('intro') &&
-      (lead || summary || room) &&
-      `<section class="intro"><div class="lead">${lead}${summary}${jump}</div>${room}</section><nav class="timeline" aria-label="Portfolio sections"><a href="#intro">Intro</a>${timeline}</nav>`
+      ((show('introCopy') && (lead || summary)) || room) &&
+      `<section class="intro">${show('introCopy') ? `<div class="lead">${lead}${summary}${jump}</div>` : ''}${room}</section><nav class="timeline" aria-label="Portfolio sections"><a href="#intro">Intro</a>${timeline}</nav>`
     const back = blocks.intro && show('back') ? `<a href="#intro">${caption('back')}</a>` : ''
     const footer = show('footer') && (footerName || back) ? `<footer>${footerName}${back}</footer>` : ''
     return `<main class="scene" style="--ink:${t.ink};--paper:${t.background}">${header}${sections()}${footer}</main>`
@@ -276,6 +342,10 @@ export function markup(project, preview = false) {
 
 export function renderPage(project, script = '') {
   const role =
-    project.templateEdits?.role?.hidden || project.templateEdits?.intro?.hidden ? '' : project.fields.role
+    project.templateEdits?.role?.hidden ||
+    project.templateEdits?.intro?.hidden ||
+    project.templateEdits?.introCopy?.hidden
+      ? ''
+      : project.fields.role
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape([project.fields.name, role].filter(Boolean).join(' | '))}</title><style>${stylesheet(project.theme, project)}</style></head><body>${markup(project)}${script ? '<script>' + script + '</script>' : ''}</body></html>`
 }

@@ -1,7 +1,7 @@
 import {localPath} from './archive.mjs'
 import {createHash} from 'node:crypto'
 const sha=b=>createHash('sha256').update(b).digest('hex')
-const supported=/\.(?:png|avif|webp|gif|svg|jpe?g|ico|woff2?|otf|ttf|mp3|mp4|webm|wav|ogg|glb|gltf|ktx2|bin)$/i
+const supported=/\.(?:png|avif|webp|gif|svg|jpe?g|ico|woff2?|otf|ttf|mp3|mp4|webm|wav|ogg|glb|gltf|vrm|ktx2|bin)$/i
 function manifest(files,edits){
  if(!files['capture.json'])return
  const data=JSON.parse(Buffer.from(files['capture.json']).toString())

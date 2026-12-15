@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-export const sceneAsset = /\.(?:wasm|glb|gltf|bin|drc|basis|ktx2?|dds|hdr|exr|glsl|vert|frag|wgsl)$/i
+export const sceneAsset = /\.(?:wasm|glb|gltf|vrm|bin|drc|basis|ktx2?|dds|hdr|exr|glsl|vert|frag|wgsl)$/i
 const hash=(alg,b)=>createHash(alg).update(b).digest('base64')
 const ignored=/(?:analytics|tagmanager|doubleclick|pixel\.|cookieyes|googletag|recaptcha|facebook\.net|hotjar|sentry|segment\.com|auth0|intercom|stripe\.com)/i
 // Optimizers often inline all CSS and move WordPress scripts to a static
