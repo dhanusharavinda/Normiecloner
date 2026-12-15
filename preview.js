@@ -61,7 +61,7 @@ function startStudio(item, fresh) {
     const repaired = session?.repaired
     $('playbackWarning').hidden = !blankPlayback() && !repaired
     $('playbackTitle').textContent = repaired
-      ? session.elementorMotion ? 'Restored scroll effects for this preview' : 'Saved scripts relinked for this preview'
+      ? session.elementorMotion || session.stiffScroll ? 'Restored scroll effects for this preview' : 'Saved scripts relinked for this preview'
       : 'Playback was blank during verification'
     $('referenceInfo').textContent = showingOriginal
       ? 'Showing a saved screenshot of the original site.'
@@ -208,7 +208,7 @@ function startStudio(item, fresh) {
       frame.onload = () => {
         if (frame !== current) return
         clearTimeout(loading)
-        if (data.repaired) state(data.elementorMotion ? 'Local preview · Scroll effects restored' : 'Local preview · Saved scripts relinked')
+        if (data.repaired) state(data.elementorMotion || data.stiffScroll ? 'Local preview · Scroll effects restored' : 'Local preview · Saved scripts relinked')
         else if (blankPlayback()) state('Saved build · Verification found no visible content')
         else state(data.interactive ? 'Interactive preview · Local files' : 'Rendered React layout · Scripts off')
       }

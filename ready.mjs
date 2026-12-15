@@ -1,7 +1,7 @@
 // The same readiness check runs on the original, the local preview and npm run check.
-export async function settle(page,delay=8500){
+export async function settle(page,delay=8500,maxWait=22000){
  await page.waitForTimeout(delay)
- const result=await page.evaluate(async()=>{
+ const result=await page.evaluate(async(maxWait)=>{
   const sleep=ms=>new Promise(r=>setTimeout(r,ms))
   const blocked=()=>{
    const root=document.documentElement,body=document.body
@@ -12,13 +12,14 @@ export async function settle(page,delay=8500){
    return Array.from(document.querySelectorAll('[class*="preloader" i],[id*="preloader" i],.loading-screen,#loader,.loader,[role=progressbar]')).slice(0,60).some(el=>{
     const box=el.getBoundingClientRect()
     if(box.width<innerWidth*.75||box.height<innerHeight*.7||box.top>innerHeight*.3||box.bottom<innerHeight*.7)return false
+    if(!el.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false
     const style=getComputedStyle(el)
     return (style.position==='fixed'||el.contains(top))&&style.visibility!=='hidden'&&+style.opacity>0.04&&!el.querySelector('button,a[href],[role=button]')
    })
   }
   const start=performance.now()
   let loading=blocked(),didWait=loading
-  while(loading&&performance.now()-start<22000){await sleep(240);loading=blocked()}
+  while(loading&&performance.now()-start<maxWait){await sleep(240);loading=blocked()}
   // A scene can stream its meshes and textures behind a canvas-only loader.
   // Give both the source and local copy the same time for decoding and the
   // entrance animation, measured from the last scene resource, not navigation.
@@ -30,7 +31,7 @@ export async function settle(page,delay=8500){
    }
    return last
   }
-  const deadline=Math.min(start+22000,performance.now()+10500)
+  const deadline=Math.min(start+maxWait,performance.now()+10500)
   let end=sceneEnd()
   while(end&&performance.now()<deadline&&performance.now()-end<6500){
    await sleep(280)
@@ -50,6 +51,6 @@ export async function settle(page,delay=8500){
    }
   }
   return {loading,waited:Math.round(performance.now()-start)}
- })
+ },maxWait)
  return result
 }

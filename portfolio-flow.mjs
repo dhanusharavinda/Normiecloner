@@ -4,6 +4,7 @@ import { templates, cleanProject } from './portfolio/model.mjs'
 import { completeMatch, MatchingError, personalize } from './portfolio-ai.mjs'
 import { studioProvider } from './studio-provider.mjs'
 import { templateSource } from './portfolio-source.mjs'
+import { VerificationError } from './clone-analysis.mjs'
 import { mappedLayout } from './portfolio/layout.mjs'
 
 const hash = (text) => createHash('sha256').update(text).digest('hex')
@@ -77,6 +78,10 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       .then(() => task(job))
       .catch((error) => {
         job.state = 'failed'
+        if (stage === 'prepare' && error instanceof VerificationError) {
+          job.message = error.explanation + ' No credit used.'
+          return
+        }
         if (stage === 'match' && error instanceof MatchingError && error.status === 502) {
           job.message = error.message + ' No credit used.'
           return
@@ -85,7 +90,9 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
           error.status === 501
             ? 'Interactive portfolios need a separate wildcard playback domain. Ask the host to configure NORMIE_SITES_DOMAIN.'
             : stage === 'prepare'
-              ? 'The clone could not be verified. Check the URL or choose a different saved build. No credit used.'
+              ? body.file
+                ? 'This saved build could not be opened for editing. Check that the ZIP is still available or rebuild it. No credit used.'
+                : 'The site could not be captured. Check the public URL and try again. No credit used.'
               : error.status === 503
                 ? !hosted && provider().id === 'ollama'
                   ? 'Start Ollama with the configured model and retry. Your résumé is still here.'
@@ -128,6 +135,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
         state: 'ready',
         host,
         count: elements.length,
+        ...(design.review ? { review: true } : {}),
         template: design.template,
         file: design.file,
         preview: preview ? 'data:image/jpeg;base64,' + preview.toString('base64') : undefined,

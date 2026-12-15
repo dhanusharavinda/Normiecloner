@@ -645,7 +645,9 @@ function price() {
   $('previewLabel').textContent = !$('building').hidden
     ? 'Checking design'
     : !$('clonePreview').hidden
-      ? 'Verified clone'
+      ? source?.review
+        ? 'Clone preview'
+        : 'Verified clone'
       : canEdit()
         ? 'Live preview'
         : 'Template preview'
@@ -772,9 +774,13 @@ async function follow(job) {
   if (job.state === 'ready') {
     source = job
     $('sourceName').textContent = job.host
-    $('sourceInfo').textContent = job.preview
-      ? 'Clone verified · ' + job.count + ' elements detected'
-      : 'Template ready'
+    $('sourceInfo').textContent = !job.preview
+      ? 'Template ready'
+      : job.review
+        ? 'Page loaded · ' +
+          job.count +
+          ' elements detected. A playback check reported an issue. Review the animations and links before publishing.'
+        : 'Clone verified · ' + job.count + ' elements detected'
     if (job.preview) {
       $('clonePreview').src = job.preview
       $('clonePreview').hidden = false

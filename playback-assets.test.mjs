@@ -160,14 +160,15 @@ test('React fallback for a scene-only web component is a responsive still image'
 
 test('scene readiness uses the last texture time and stays bounded on streaming pages', async () => {
   const { runInNewContext } = await import('node:vm')
-  async function simulate(resource) {
+  async function simulate(resource, limit) {
     let ms = 10000
     const root = { matches: () => false }
     return settle(
       {
         waitForTimeout() {},
-        evaluate: (fn) =>
-          runInNewContext('(' + fn.toString() + ')()', {
+        evaluate: (fn, arg) =>
+          runInNewContext('(' + fn.toString() + ')(arg)', {
+            arg,
             document: {
               documentElement: root,
               body: root,
@@ -188,6 +189,7 @@ test('scene readiness uses the last texture time and stays bounded on streaming 
           }),
       },
       0,
+      limit,
     )
   }
   assert.equal((await simulate((ms) => ({ name: '/site.js', responseEnd: ms }))).waited, 0)
@@ -195,4 +197,6 @@ test('scene readiness uses the last texture time and stays bounded on streaming 
   assert.ok(ready.waited >= 1500 && ready.waited < 1800)
   const streaming = await simulate((ms) => ({ name: '/texture.ktx2', responseEnd: ms }))
   assert.ok(streaming.waited >= 10500 && streaming.waited < 11000)
+  const bounded = await simulate((ms) => ({ name: '/texture.ktx2', responseEnd: ms }), 800)
+  assert.ok(bounded.waited >= 800 && bounded.waited < 1080)
 })

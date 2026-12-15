@@ -258,29 +258,83 @@ function measureElements() {
   return elements.filter((_, index) => keep.has(index))
 }
 
-function sourceHost({ quality, tour, elementorMotion }) {
-  // Recheck old WordPress initialization errors in the live sandbox only
-  // after applying the missing-runtime repair. Current page errors still fail.
-  const historicalError = (message) =>
-    !elementorMotion || !/^Page 1\. Uncaught (?:Reference|Type)Error\.$/.test(message)
-  if (
-    quality?.build !== 'passed' ||
-    quality.errors?.some(historicalError) ||
-    quality.warnings?.some((w) =>
-      /(?:No visible content detected at page-1-1440|Loading screen still visible on page 1 at 1440|Original page 1 still loading at 1440|(?:Canvas|WebGL context) absent at page-1-1440)/i.test(
-        w,
-      ),
-    )
-  ) {
-    throw Error(invalid)
+// Expose fixed explanations only. A capture can throw arbitrary page errors
+// containing URLs or user data, so never surface raw browser messages.
+const reasons = {
+  archive: 'This build is incomplete or could not be opened. Create a new interactive clone.',
+  build: 'The production build did not pass. Rebuild the website before opening the editor.',
+  format: 'This build is a static snapshot. Create an interactive clone to edit the portfolio.',
+  timeout: 'The preview took too long to start. Try verifying this build again.',
+  loading: 'The page is still showing its loading screen. Try again or rebuild the site.',
+  blank: 'The preview stayed blank. Try a newer interactive build or capture the site again.',
+  scene: 'The page reported that its scene could not load. Rebuild it with the required assets.',
+  blocked: 'The preview shows an error or access check. Choose a publicly accessible page.',
+  elements: 'The preview has no supported editable elements. Try another page or build.',
+  script: 'A script failed before enough content appeared. Try a newer build or capture the page again.',
+}
+export class VerificationError extends Error {
+  constructor(reason) {
+    super(invalid)
+    this.reason = reason
+    this.explanation = reasons[reason]
   }
+}
+
+function sourceHost({ interactive, quality, tour }) {
+  if (!interactive) throw new VerificationError('format')
+  if (quality?.build !== 'passed') throw new VerificationError('build')
   const source = tour.match(/^- (https?:\/\/\S+) → /m)?.[1]
   return publicURL(source).hostname
 }
 
+// Inspect only text actually painted in the first viewport. The mapping
+// scan intentionally includes hidden transitions and offscreen content,
+// which often contain inactive WebGL error messages.
+function visiblePage() {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  const parents = new Set()
+  const range = document.createRange()
+  let text = '',
+    count = 0
+  for (let n = walker.nextNode(); n && count++ < 4500 && text.length < 4000; n = walker.nextNode()) {
+    const el = n.parentElement
+    if (
+      !n.data.trim() ||
+      !el ||
+      el.closest('script,style,noscript,template,canvas,form,select,textarea,svg title,svg desc')
+    )
+      continue
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
+    range.selectNodeContents(n)
+    const r = range.getBoundingClientRect()
+    if (
+      r.width <= 1 ||
+      r.height <= 1 ||
+      r.bottom <= 0 ||
+      r.top >= innerHeight ||
+      r.right <= 0 ||
+      r.left >= innerWidth
+    )
+      continue
+    if (getComputedStyle(el).clipPath === 'inset(50%)') continue
+    text += ' ' + n.data.slice(0, 4000).trim()
+    parents.add(el)
+  }
+  text = text.trim().replace(/\s+/g, ' ')
+  const loading = /^loading(?:\W|\d)*$/i.test(text)
+  const blocked =
+    /^(?:access denied\b|page not found\b|(?:403|404|500|502|503)\b|application error\b|just a moment\b|checking your browser\b|verify you are human\b|this site can.t be reached\b)/i.test(
+      text,
+    )
+  const scene =
+    /\b(?:scene|page|webgl|renderer|experience)\s+(?:could not|couldn.t|failed to|cannot)\s+(?:load|initialize|start)\b|\b(?:unable|failed) to load (?:the )?scene\b|\bwebgl is (?:not supported|unavailable)\b/i.test(
+      text,
+    )
+  return { loading, blocked, scene, characters: text.length, labels: parents.size }
+}
 // Run in the trusted parent only. A canvas can be mounted but still contain
 // a uniform background when its renderer fails.
-async function thumbnail(png) {
+async function thumbnail({ png, canvasOnly }) {
   const img = new Image()
   img.src = 'data:image/png;base64,' + png
   await img.decode()
@@ -290,8 +344,10 @@ async function thumbnail(png) {
   const ctx = canvas.getContext('2d')
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
   const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+  // A full-screen canvas showing just a tiny loader is still starting.
+  const minimum = canvasOnly ? 1400 : 80
   let changed = 0
-  for (let i = 4; i < pixels.length && changed < 80; i += 4) {
+  for (let i = 4; i < pixels.length && changed < minimum; i += 4) {
     if (
       Math.abs(pixels[i] - pixels[0]) +
         Math.abs(pixels[i + 1] - pixels[1]) +
@@ -300,7 +356,7 @@ async function thumbnail(png) {
     )
       changed++
   }
-  if (changed < 80) return null
+  if (changed < minimum) return null
   for (const quality of [0.8, 0.58, 0.35]) {
     const encoded = canvas.toDataURL('image/jpeg', quality).split(',')[1]
     if (encoded.length <= 400000) return encoded
@@ -323,7 +379,12 @@ async function inspectArchive(archive) {
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     ],
   })
-  const timeout = setTimeout(() => browser.close().catch(() => {}), 30000)
+  let expired = false
+  const deadline = Date.now() + 30000
+  const timeout = setTimeout(() => {
+    expired = true
+    browser.close().catch(() => {})
+  }, 30000)
   try {
     const context = await browser.newContext({ viewport, serviceWorkers: 'block', acceptDownloads: false })
     const page = await context.newPage()
@@ -371,59 +432,123 @@ async function inspectArchive(archive) {
         await response?.dispose().catch(() => {})
       }
     })
-    let failed = false
+    let scriptError = false
     page.on('pageerror', () => {
-      failed = true
+      scriptError = true
     })
     await page.goto(parent + '/', { waitUntil: 'load', timeout: 10000 })
-    const frame = page.frames().find((item) => item.url() === url)
-    if (!frame) throw Error(invalid)
-    const ready = await settle(frame, archive.quality.canvas ? 7500 : 750)
-    if (failed || ready.loading) throw Error(invalid)
-    const stats = await state(frame)
-    const elements = await frame.evaluate(measureElements)
-    if (stats.blank || !Array.isArray(elements) || !elements.length || elements.length > 100)
-      throw Error(invalid)
-    for (const { selector, kind } of elements) {
-      if (kind === 'canvas' && selector === '') continue
-      if (typeof selector !== 'string' || selector.length > 512 || !selectorPattern.test(selector))
-        throw Error(invalid)
-    }
-    const text = elements
-      .filter((el) => el.y < viewport.height)
-      .map((el) => el.text)
-      .join(' ')
-      .trim()
-    if (
-      /^(?:loading(?:\W|\d)*$|access denied\b|page not found\b|(?:403|404|500|502|503)\b|application error\b|just a moment\b|checking your browser\b|verify you are human\b|this site can.t be reached\b)/i.test(
-        text,
-      )
+    // Some applications remove the preview query string using history API.
+    // The request router still allows only the initial frame navigation.
+    const frame = page
+      .frames()
+      .find((item) => item.parentFrame() === page.mainFrame() && item.url().startsWith(archive.base + '/'))
+    if (!frame) throw new VerificationError('blank')
+
+    const { quality } = archive
+    const warnings = (quality.warnings || []).filter((message) =>
+      /No visible content|Loading screen still visible|Original page .* still loading|(?:Canvas|WebGL context) absent/i.test(
+        message,
+      ),
     )
-      throw Error(invalid)
-    if (
-      /\b(?:scene|page|webgl|renderer|experience)\s+(?:could not|couldn.t|failed to|cannot)\s+(?:load|initialize|start)\b|\b(?:unable|failed) to load (?:the )?scene\b|\bwebgl is (?:not supported|unavailable)\b/i.test(
-        text,
-      )
-    )
-      throw Error(invalid)
+    const issues = [...(quality.errors || []), ...warnings]
+    // A warning limited to another page should not make this one harder to edit.
+    const priorIssue = issues.some((message) => !/\bpage[ -][2-5]\b/i.test(message))
+    const expected = quality.frames?.find((f) => f.name === 'page-1-1440')?.height
+    const scene = quality.canvas || (await frame.evaluate(() => !!document.querySelector('canvas')))
+    const delay = scene ? 7500 : 750
+    // Keep room for fonts, the entrance transition and the screenshot
+    // inside the same 30s sandbox deadline, even for a slow navigation.
+    const wait = Math.max(0, Math.min(14000, deadline - Date.now() - delay - 9500))
+    const ready = await settle(frame, delay, wait)
+    if (ready.loading) throw new VerificationError('loading')
     if (/(^|\.)bombaydreamer\.com$/i.test(host)) {
       const recover = await frame.evaluateHandle(bombayVisuals, bombayAssets(await archive.snapshot()))
       await recover.evaluate((update) => update(null))
       await recover.dispose()
       await page.waitForTimeout(800)
     }
-    const png = await page.screenshot({ timeout: 5000 })
-    const jpeg = await page.evaluate(thumbnail, png.toString('base64'))
-    if (!jpeg || failed) throw Error(invalid)
-    const theme = cleanTheme(await frame.evaluate(sampleDesign))
-    if (stats.canvases.some((canvas) => /webgl/.test(canvas.kind))) theme.motion = 'webgl'
-    const preview = Buffer.from(jpeg, 'base64')
-    return {
-      host,
-      theme,
-      preview,
-      elements: elements.map((element, index) => ({ ...element, id: 'e' + (index + 1) })),
+    // Scroll-driven sites can report a tiny intro before constructing their
+    // sections. Use the report as a timing hint, never a required height.
+    const budget = Math.min(5500, deadline - Date.now() - 4800)
+    if (
+      Number.isFinite(expected) &&
+      expected > viewport.height * 1.25 &&
+      budget > 500 &&
+      (await frame.evaluate((h) => document.documentElement.scrollHeight < h * 0.8, expected))
+    ) {
+      try {
+        await frame.waitForFunction((h) => document.documentElement.scrollHeight >= h * 0.8, expected, {
+          polling: 200,
+          timeout: budget,
+        })
+        await page.waitForTimeout(450)
+      } catch (error) {
+        if (error.name !== 'TimeoutError') throw error
+      }
     }
+
+    // Recheck the live first page, even if an old report flagged a different
+    // viewport, a secondary route, or a script now repaired in playback.
+    for (let attempt = 0; ; attempt++) {
+      const evidence = await frame.evaluate(visiblePage)
+      if (evidence.blocked) throw new VerificationError('blocked')
+      const elements = await frame.evaluate(measureElements)
+      if (!Array.isArray(elements) || elements.length > 100) throw new VerificationError('elements')
+      for (const { selector, kind } of elements) {
+        if (kind === 'canvas' && selector === '') continue
+        if (typeof selector !== 'string' || selector.length > 512 || !selectorPattern.test(selector))
+          throw new VerificationError('elements')
+      }
+      const canvasOnly = elements.length > 0 && elements.every((el) => el.kind === 'canvas')
+      let reason
+      if (evidence.loading) reason = 'loading'
+      else if (evidence.scene) reason = 'scene'
+      else if (!elements.length) reason = evidence.characters ? 'elements' : 'blank'
+      let jpeg
+      if (!reason) {
+        const png = await page.screenshot({ timeout: 5000 })
+        jpeg = await page.evaluate(thumbnail, { png: png.toString('base64'), canvasOnly })
+        if (!jpeg) reason = 'blank'
+      }
+      if (!reason && (priorIssue || scriptError)) {
+        const media = elements.some(
+          (e) =>
+            ['image', 'canvas'].includes(e.kind) &&
+            e.w >= 64 &&
+            e.h >= 64 &&
+            e.y < viewport.height &&
+            e.y + e.h > 0 &&
+            e.x < viewport.width &&
+            e.x + e.w > 0,
+        )
+        // Parallax and reveal effects can start with one visible heading and
+        // several other text slots awaiting a scroll. If a script still fails
+        // on this run, require stronger evidence in the current viewport.
+        const textReady = scriptError
+          ? evidence.labels >= 2 && evidence.characters >= 40
+          : evidence.labels >= 2 ||
+            (evidence.characters >= 10 && elements.filter((e) => e.kind === 'text').length >= 2)
+        if (!media && !textReady && evidence.characters < 100) reason = scriptError ? 'script' : 'blank'
+      }
+      if (reason) {
+        if (attempt >= 2 || deadline - Date.now() < 5500) throw new VerificationError(reason)
+        await page.waitForTimeout(attempt === 0 ? 800 : 1600)
+        continue
+      }
+      const stats = await state(frame)
+      const theme = cleanTheme(await frame.evaluate(sampleDesign))
+      if (stats.canvases.some((canvas) => /webgl/.test(canvas.kind))) theme.motion = 'webgl'
+      return {
+        host,
+        theme,
+        preview: Buffer.from(jpeg, 'base64'),
+        ...(scriptError || issues.length ? { review: true } : {}),
+        elements: elements.map((element, index) => ({ ...element, id: 'e' + (index + 1) })),
+      }
+    }
+  } catch (error) {
+    if (expired || error.name === 'TimeoutError') throw new VerificationError('timeout')
+    throw error
   } finally {
     clearTimeout(timeout)
     await browser.close().catch(() => {})
@@ -431,10 +556,11 @@ async function inspectArchive(archive) {
 }
 
 export async function analyzeClone(absoluteZipPath) {
-  if (!isAbsolute(absoluteZipPath)) throw Error(invalid)
+  if (!isAbsolute(absoluteZipPath)) throw new VerificationError('archive')
   try {
     return await withArchivePreview(absoluteZipPath, parent, inspectArchive)
-  } catch {
-    throw Error(invalid)
+  } catch (error) {
+    if (error instanceof VerificationError) throw error
+    throw new VerificationError(error.name === 'TimeoutError' ? 'timeout' : 'archive')
   }
 }

@@ -8,6 +8,7 @@ import { openPromise } from 'yauzl'
 import mime from 'mime-types'
 import { linkPage } from './playback-assets.mjs'
 import { repairElementorMotion } from './elementor-motion.mjs'
+import { repairStiffScroll } from './scroll-compat.mjs'
 
 const sessions = new Map()
 let pending = 0
@@ -215,6 +216,19 @@ async function open(file, parent, portfolio) {
         }
       }
     }
+    if (s.interactive && s.entries.has('public/js/vars.js') && s.entries.has('public/js/main-stiff.js')) {
+      const tour = await read(s, 'TOUR.md', 65536).catch(() => '')
+      const source = tour.match(/^- (https?:\/\/\S+) → \/ ·/m)?.[1]
+      const intro = repairStiffScroll(
+        source,
+        await read(s, 'public/js/vars.js', 16_384).catch(() => ''),
+        await read(s, 'public/js/main-stiff.js', 65_536).catch(() => ''),
+      )
+      if (intro) {
+        s.linked.set('public/js/vars.js', intro)
+        s.repaired = s.stiffScroll = true
+      }
+    }
     s.code = [...s.entries.keys()].filter((name) => sourceFile.test(name)).sort()
     if (portfolio) {
       if (!s.interactive || !s.pages.length) throw Error('Missing interactive capture')
@@ -252,6 +266,7 @@ async function open(file, parent, portfolio) {
       interactive: s.interactive,
       repaired: !!s.repaired,
       elementorMotion: !!s.elementorMotion,
+      stiffScroll: !!s.stiffScroll,
     }
   } catch (error) {
     s.close()

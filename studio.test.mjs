@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createStudio } from './studio.mjs'
+import { VerificationError } from './clone-analysis.mjs'
 import { createQueue } from './queue.mjs'
 import { preset } from './portfolio/model.mjs'
 
@@ -111,6 +112,23 @@ async function studio(t, { read = async () => design, match = mapper } = {}) {
   }
   return { origin, api, account }
 }
+
+test('reports actionable playback failures and successful rechecks without charging for verification', async (t) => {
+  let attempts = 0
+  const { account } = await studio(t, {
+    read: async () => {
+      if (!attempts++) throw new VerificationError('scene')
+      return { ...design, review: true }
+    },
+  })
+  const user = await account()
+  const failed = await user.run('prepare', { url }, 'failed')
+  assert.match(failed.message, /scene could not load/)
+  assert.match(failed.message, /No credit used/)
+  const checked = await user.run('prepare', { url }, 'ready')
+  assert.equal(checked.review, true)
+  assert.equal((await user.request('me')).remaining, 10)
+})
 
 test('a stale local-AI tab cannot send résumé text to a newly configured OpenAI provider', async (t) => {
   const previous = process.env.OPENAI_API_KEY

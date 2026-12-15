@@ -148,7 +148,7 @@ test('structural paths resolve animated headings, SVG branding and hidden card c
   assert.deepEqual(replay, ['First caption', 'Updated'])
 })
 
-test('refuses unsuccessful or incomplete saved captures', async (t) => {
+test('refuses failed builds and stale failures that replay only a single short label', async (t) => {
   for (const summary of [
     { build: 'failed' },
     { build: 'passed', errors: ['Page 1. Uncaught ReferenceError.'] },
@@ -158,6 +158,64 @@ test('refuses unsuccessful or incomplete saved captures', async (t) => {
     const file = await fixture(t, '<h1>Ready</h1>', summary)
     await assert.rejects(analyzeClone(file), /did not render/)
   }
+})
+
+test('live first-page content can supersede an old script error, blank warning or secondary page failure', async (t) => {
+  const file = await fixture(
+    t,
+    '<main><h1>Starting</h1></main><script>history.replaceState(null,"","/");' +
+      'setTimeout(()=>{document.querySelector("main").innerHTML="<h1>Studio work</h1><p>Interactive projects and identity design</p>";document.body.style.height="2600px"},1300)</script>',
+    {
+      build: 'passed',
+      errors: ['Page 1. Uncaught TypeError.', 'Page 2 playback appeared blank in every sampled view.'],
+      warnings: ['No visible content detected at page-1-1440'],
+      frames: [{ name: 'page-1-1440', height: 2600 }],
+    },
+  )
+  const result = await analyzeClone(file)
+  assert.equal(result.review, true)
+  assert.ok(result.elements.some((e) => e.text === 'Studio work'))
+  assert.ok(result.preview.length > 500)
+})
+
+test('a different route failing does not block a minimal home page with a hidden loader', async (t) => {
+  const file = await fixture(
+    t,
+    '<div style="opacity:0"><div id="loader" style="position:fixed;inset:0">Loading</div></div><h1>Portfolio</h1>',
+    { build: 'passed', errors: ['Page 2. Uncaught TypeError.'] },
+  )
+  const result = await analyzeClone(file)
+  assert.equal(result.review, true)
+  assert.ok(result.elements.some((e) => e.text === 'Portfolio'))
+})
+
+test('a late script error keeps a substantial visible page editable and hidden fallback text is ignored', async (t) => {
+  const file = await fixture(
+    t,
+    '<main><h1>Riley designs websites</h1><p>Selected product and editorial design work</p>' +
+      '<p style="opacity:0">The scene could not load.</p><p style="margin-top:1300px">WebGL is unavailable</p></main>' +
+      '<script>setTimeout(()=>{throw Error("private diagnostic")},200)</script>',
+  )
+  const result = await analyzeClone(file)
+  assert.equal(result.review, true)
+  assert.ok(result.elements.some((e) => e.text === 'Riley designs websites'))
+  assert.doesNotMatch(JSON.stringify(result), /private diagnostic/)
+})
+
+test('old success cannot override a visible failure or a blank live render', async (t) => {
+  const file = await fixture(t, '<h1>Access denied</h1><p>Private error text</p>')
+  await assert.rejects(
+    analyzeClone(file),
+    (error) => error.reason === 'blocked' && !error.message.includes('Private'),
+  )
+  const broken = await fixture(
+    t,
+    '<main><h1>Studio</h1><p>Work</p></main><script>document.body.innerHTML="";throw Error("failed")</script>',
+  )
+  await assert.rejects(
+    analyzeClone(broken),
+    (error) => error.reason === 'elements' || error.reason === 'blank',
+  )
 })
 
 test('a repaired Elementor ZIP must still pass a new playback check before matching', async (t) => {
@@ -184,7 +242,10 @@ test('a repaired Elementor ZIP must still pass a new playback check before match
 
 test('rejects a live scene failure even with a passing saved report', async (t) => {
   const file = await fixture(t, '<header>Portfolio</header><main><p>The scene could not load.</p></main>')
-  await assert.rejects(analyzeClone(file), /did not render/)
+  await assert.rejects(
+    analyzeClone(file),
+    (error) => error.reason === 'scene' && /did not render/.test(error.message),
+  )
 })
 
 test('records the size of a rendered web component canvas without accessing its private DOM', async (t) => {

@@ -1,5 +1,6 @@
 import {pageData} from './page-data.mjs'
 import {remoteFiles,sceneAsset} from './remote-files.mjs'
+import {repairStiffScroll} from './scroll-compat.mjs'
 import {embeddedURLs,linkBundles,linkPage} from './playback-assets.mjs'
 import {createHash} from 'node:crypto'
 export function localPath(raw,origin){
@@ -192,6 +193,8 @@ export function archive(){
   const styles=new Map()
   const localized=remote.install(docs,add,issues,styles)
   const pageRecords=components.install(docs,add,styles)
+  const narrowIntro=docs[0]&&repairStiffScroll(docs[0].origin+docs[0].path,entries.get('/js/vars.js'),entries.get('/js/main-stiff.js'))
+  if(narrowIntro)entries.set('/js/vars.js',narrowIntro)
   const hashes=linkBundles(entries,aliases,docs)
   for(const d of docs){
    const raw=d.bytes.toString('utf8')
