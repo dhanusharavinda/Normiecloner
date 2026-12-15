@@ -1,0 +1,360 @@
+#browseTemplates {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+}
+#browseTemplates::after {
+  content: '↗';
+  float: right;
+}
+#importTemplate {
+  margin-top: 14px;
+}
+#galleryDock,
+#samplePlayback {
+  position: absolute;
+  inset: 0;
+  background: var(--tint);
+  z-index: 2;
+  overflow: auto;
+}
+#stage.phone #samplePlayback {
+  max-width: 390px;
+  margin: auto;
+}
+#gallery {
+  padding: 0;
+  width: min(1250px, 96vw);
+  height: min(860px, 94dvh);
+  max-height: 96dvh;
+  max-width: 100%;
+  background: var(--tint);
+}
+#gallery[open],
+#galleryContent {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#galleryContent {
+  flex: 1;
+}
+#gallery button,
+#galleryPanel button {
+  margin: 0;
+}
+.galleryBar,
+.galleryFilters,
+#galleryTabs,
+.mappingActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.galleryBar {
+  padding: 10px 16px;
+}
+.galleryBar h2 {
+  margin: 0 auto 0 0;
+  font-size: 19px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#closeGallery {
+  font-size: 24px;
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+}
+#galleryPanel {
+  overflow: auto;
+  padding: 0 20px 24px;
+  height: 100%;
+  background: white;
+}
+#galleryContent > #galleryPanel {
+  margin: 0 8px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+}
+.galleryFilters {
+  position: sticky;
+  top: 0;
+  padding: 14px 0;
+  background: white;
+  z-index: 1;
+  flex-wrap: wrap;
+}
+#galleryTabs {
+  gap: 16px;
+  margin-right: auto;
+}
+#galleryTabs button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  border-radius: 0;
+  background: white;
+  padding: 10px 0;
+  color: var(--muted);
+}
+#galleryTabs [aria-pressed='true'] {
+  border-color: var(--bright);
+  color: var(--text);
+}
+#gallerySearch {
+  width: clamp(150px, 21vw, 240px);
+  margin: 0;
+  padding: 8px 11px;
+}
+#galleryAdd {
+  background: var(--text);
+  color: white;
+  border-color: var(--text);
+}
+#galleryList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(224px, 100%), 1fr));
+  gap: 22px 16px;
+}
+#galleryList button {
+  min-width: 0;
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  background: white;
+}
+#galleryList .cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/10;
+  overflow: hidden;
+  border-radius: 9px;
+  outline: 1px solid #142b3b1a;
+  outline-offset: -1px;
+  background: var(--tint);
+  pointer-events: none;
+}
+#galleryList button:hover .cover,
+#galleryList button:focus-visible .cover {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+#galleryList img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+#galleryList strong,
+#galleryList small {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#galleryList strong {
+  margin: 10px 0 3px;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+#galleryList small {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 450;
+}
+#galleryImport {
+  margin: auto;
+  padding: clamp(18px, 4vw, 36px);
+  width: min(480px, 95%);
+  background: white;
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  overflow: auto;
+}
+#galleryImport p {
+  margin-block: 12px 20px;
+}
+#galleryImport input {
+  padding: 12px;
+}
+#galleryImport .primary {
+  width: 100%;
+  padding: 13px;
+}
+#galleryMessage {
+  padding: 10px 18px;
+  font-size: 14px;
+  background: #e5f2ee;
+  color: #165246;
+}
+#galleryMessage.error,
+#galleryEmpty.error {
+  color: #96301f;
+  background: #fff0eb;
+}
+#templateDetail {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 12px;
+  padding: 0 10px 10px;
+}
+#detailFrame {
+  flex: 1;
+  min-width: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: white;
+  border: 1px solid var(--stroke);
+}
+#detailFrame > div {
+  height: 100%;
+}
+#mappingTools {
+  order: -1;
+  width: 292px;
+  overflow: auto;
+  padding: 4px 5px 16px;
+  scrollbar-width: thin;
+  scroll-padding-top: 104px;
+}
+#mappingTools > label {
+  margin: 0 0 10px;
+}
+#mappingTools select {
+  padding-block: 7px;
+}
+.mappingActions {
+  gap: 6px;
+}
+.mappingActions button {
+  padding: 10px 6px;
+  flex: 1;
+  font-size: 13px;
+}
+.mappingFilters {
+  position: sticky;
+  top: 0;
+  background: var(--tint);
+  padding: 5px 0;
+  z-index: 1;
+}
+#mappingStatus {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+#mappingStatus button {
+  padding: 5px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+#mappingStatus button[aria-pressed='true'] {
+  background: var(--text);
+  border-color: var(--text);
+  color: white;
+}
+#mappingStatus span {
+  display: block;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+#mappingSearch {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+}
+#mappingList {
+  padding-block: 10px;
+}
+#mappingList label {
+  margin: 0;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--stroke);
+  font-size: 13px;
+}
+#mappingList span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#deleteTemplate {
+  border: 0;
+  background: none;
+  color: #a73521;
+  text-decoration: underline;
+}
+@media (max-width: 740px) {
+  #gallery {
+    width: 100vw;
+    max-height: 100dvh;
+    height: 100dvh;
+    border-radius: 0;
+  }
+  .galleryBar {
+    padding: 8px 12px;
+    gap: 7px;
+  }
+  .galleryBar h2 {
+    font-size: 17px;
+  }
+  #gallery button,
+  #galleryPanel button {
+    min-height: 44px;
+  }
+  .galleryBar button {
+    font-size: 13px;
+    padding: 9px;
+  }
+  #galleryPanel {
+    padding: 0 12px 16px;
+  }
+  .galleryFilters {
+    gap: 6px;
+    padding: 0 0 10px;
+  }
+  #galleryTabs {
+    width: 100%;
+    justify-content: space-between;
+    gap: 5px;
+  }
+  #gallerySearch {
+    flex: 1;
+    min-width: 120px;
+  }
+  #galleryList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 10px;
+  }
+  #galleryList strong {
+    font-size: 14px;
+    margin: 6px 0 3px;
+  }
+  #galleryList small {
+    font-size: 12px;
+  }
+  #templateDetail {
+    flex-direction: column;
+    overflow: auto;
+    gap: 6px;
+  }
+  #mappingTools {
+    order: 1;
+    width: auto;
+    height: 45%;
+    flex-shrink: 0;
+  }
+  #detailFrame {
+    min-height: 220px;
+  }
+  #galleryMessage {
+    font-size: 13px;
+  }
+}

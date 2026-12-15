@@ -9,6 +9,8 @@ import { createInspector } from './inspector.mjs'
 import { templateTools } from './template-tools.mjs'
 import { slideGesture, trackSliderGestures } from './sliders.mjs'
 import { readBuild, writeBuild, restoreDraft } from './saved-builds.mjs'
+import { createGallery } from './gallery.mjs'
+import { sampleFields } from './template-cover.mjs'
 
 trackSliderGestures()
 
@@ -354,6 +356,14 @@ function paint() {
   $('cloneView').hidden = !view.clone
   frame.hidden = !!view.clone
   document.querySelector('[data-tab=style]').hidden = !!view.clone
+  if (!$('galleryDock').hidden || !$('samplePlayback').hidden) {
+    // The gallery has its own still covers and only animates an opened design.
+    stopMotion()
+    frame.contentDocument?.querySelector('canvas')?.remove()
+    releaseClone()
+    frame.hidden = true
+    return
+  }
   if (view.clone) {
     stopMotion()
     displayClone()
@@ -566,6 +576,16 @@ let step = 'source',
   answers,
   uploaded = false
 let portrait, sample
+const gallery = createGallery({
+  api,
+  labels,
+  choose(value) {
+    $('template').value = value
+    $('template').dispatchEvent(new Event('input'))
+    prepare()
+  },
+  importURL: (body) => runImport(() => trackJob(body)),
+})
 function canEdit() {
   return !!(project.generation || site) && (!source || !!savedBuild?.staged) && !sample
 }
@@ -576,6 +596,10 @@ function price() {
   const ready = !!user && user.remaining > 0 && !busy && !filePending
   const localFile = file && user && !user.hosted
   const design = !!savedBuild?.staged
+  const browsing =
+    !!user && step === 'source' && !project.generation && !site && !hasURL && !file && !template && !busy
+  $('galleryDock').hidden = !browsing
+  gallery.busy(!user || busy || filePending)
   $('savedActions').hidden = !localFile
   if (localFile) $('openSaved').href = '/result?' + new URLSearchParams({ file, preview: '1' })
   $('editSaved').disabled = !!(busy || filePending)
@@ -611,19 +635,21 @@ function price() {
   $('redo').disabled = locked || !redo.length
   for (const button of selectAll('[data-tab]'))
     button.disabled = button.dataset.tab === 'start' ? busy : locked
-  $('desktop').hidden = $('phone').hidden = !$('clonePreview').hidden || !$('building').hidden
+  $('desktop').hidden = $('phone').hidden = browsing || !$('clonePreview').hidden || !$('building').hidden
   $('interact').hidden = $('pick').hidden = $('desktop').hidden || !project.clone || !canEdit()
-  $('previewLabel').textContent = !$('building').hidden
-    ? 'Checking design'
-    : !$('clonePreview').hidden
-      ? source?.review
-        ? 'Clone preview'
-        : 'Verified clone'
-      : canEdit()
-        ? savedBuild?.still
-          ? 'Still preview'
-          : 'Live preview'
-        : 'Template preview'
+  $('previewLabel').textContent = browsing
+    ? 'Template library'
+    : !$('building').hidden
+      ? 'Checking design'
+      : !$('clonePreview').hidden
+        ? source?.review
+          ? 'Clone preview'
+          : 'Verified clone'
+        : canEdit()
+          ? savedBuild?.still
+            ? 'Still preview'
+            : 'Live preview'
+          : 'Template preview'
   if (step === 'interview' && interview) {
     const last = questionIndex + 1 === interview.questions.length
     const empty = !$('answer').value.trim()
@@ -664,6 +690,8 @@ function compare(visible) {
 }
 $('compare').onclick = () => compare($('clonePreview').hidden)
 function reset() {
+  gallery.clearSample()
+  if (source?.libraryName) $('template').value = ''
   if (savedBuild?.staged && beforeDesign) {
     if (saveTimer) persist()
     ;({ project, selected, savedBuild } = beforeDesign)
@@ -703,7 +731,11 @@ const choices = ['reference', 'savedClone', 'template']
 for (const choice of choices)
   $(choice).oninput = () => {
     for (const other of choices) if (other !== choice) $(other).value = ''
-    sample = $('template').value === '' ? null : { theme: preset(Number($('template').value)), fields: {} }
+    gallery.clearSample()
+    const item = gallery.selected()
+    const index = item ? 0 : Number($('template').value)
+    sample = $('template').value === '' ? null : { theme: preset(index), fields: sampleFields(index) }
+    if (item) gallery.sample(item)
     note()
     paint()
   }
@@ -842,6 +874,7 @@ async function follow(job, { editFirst, build }) {
     if (job.status !== previous) {
       previous = job.status
       repeats = 0
+      if (job.stage === 'catalog') gallery.progress(job.status + '…')
       if (job.stage === 'prepare') {
         $('building').hidden = false
         $('buildStatus').textContent = job.status
@@ -853,27 +886,39 @@ async function follow(job, { editFirst, build }) {
     await waitForProgress(job.position, repeats++)
     job = await jobStatus(job.id)
   }
+  if (job.state === 'template') {
+    await gallery.created(job.catalogId)
+    note('Template draft created. Review its fields before listing.')
+    return
+  }
   if (job.state === 'ready') {
     source = job
-    $('sourceName').textContent = job.host
-    $('sourceInfo').textContent = !job.preview
-      ? 'Template ready'
-      : job.review
-        ? 'Page loaded · ' +
-          job.count +
-          ' elements detected. A playback check reported an issue. Review the animations and links before publishing.'
-        : 'Clone verified · ' + job.count + ' elements detected'
+    $('sourceName').textContent = job.libraryName || job.host
+    $('sourceInfo').textContent = job.libraryName
+      ? 'Imported template · Sample content'
+      : !job.preview
+        ? 'Template ready'
+        : job.review
+          ? 'Page loaded · ' +
+            job.count +
+            ' elements detected. A playback check reported an issue. Review the animations and links before publishing.'
+          : 'Clone verified · ' + job.count + ' elements detected'
     if (job.saved && job.file && !user.hosted) {
       if (job.saved.still)
         $('sourceInfo').textContent =
           'Saved still image. The original 3D model is missing. You can edit or replace the artwork.'
       await openDesign(job, editFirst)
       return
+    } else if (job.libraryName) {
+      if ($('samplePlayback').hidden) {
+        $('clonePreview').src = job.preview
+        $('clonePreview').hidden = false
+      }
     } else if (job.preview) {
       $('clonePreview').src = job.preview
       $('clonePreview').hidden = false
     } else {
-      sample = { theme: preset(job.template), fields: {} }
+      sample = { theme: preset(job.template), fields: sampleFields(job.template) }
       paint()
     }
     show('upload')
@@ -955,6 +1000,7 @@ async function runImport(task) {
   try {
     await task()
   } catch (err) {
+    gallery.error(err)
     error(err)
   } finally {
     busy = false
@@ -1025,7 +1071,14 @@ async function prepare(editFirst = false) {
   if (url && (!URL.canParse(url) || !new URL(url).hostname.includes('.')))
     return note('Enter a public website URL.', true)
   if (!url && !file && $('template').value === '') return
-  const body = url ? { url } : file ? { file } : { template: Number($('template').value) }
+  const imported = gallery.selected()
+  const body = url
+    ? { url }
+    : file
+      ? { file }
+      : imported
+        ? { catalogId: imported.id, version: imported.version }
+        : { template: Number($('template').value) }
   await runImport(async () => {
     if (file && !url && !user.hosted && (await resumeBuild(file))) return
     await trackJob(body, editFirst)
@@ -1239,6 +1292,7 @@ async function init() {
     return
   }
   user = me
+  gallery.init(user)
   $('brand').href = user.hosted ? '/studio' : '/start'
   $('logout').hidden = !user.hosted
   if (user.ai === 'openai') $('create').textContent = 'Match with OpenAI'

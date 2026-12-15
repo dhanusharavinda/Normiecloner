@@ -549,9 +549,20 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
       }
       if (e.data?.normie !== 'paint') return
       e.stopImmediatePropagation()
+      // Only a curator can change the sample's assignments. Restore the
+      // original inline runs before unbinding a field without reloading the scene.
+      if (contents?.editing && !contents.inspect) {
+        const previous = new Map(contents.slots.map((slot) => [slot.id, slot]))
+        for (const slot of e.data.slots) {
+          const before = previous.get(slot.id)
+          const node = nodes.get(slot.id)
+          if (node && before && (before.field !== slot.field || before.omit !== slot.omit)) restore(node)
+        }
+      }
       contents = e.data
       editing = contents.editing
       document.documentElement.toggleAttribute('data-normie-editing', editing)
+      document.documentElement.toggleAttribute('data-normie-mapping', editing && !contents.inspect)
       refresh()
       measureSelection()
       if (contents.focus) {
@@ -617,6 +628,7 @@ export function installClone(parentOrigin, visuals, assets, installInspector) {
     () => {
       const style = document.createElement('style')
       style.textContent =
+        'html[data-normie-mapping] [data-normie-id]:hover{outline:2px solid #ff583c!important;outline-offset:-2px!important;cursor:pointer!important}' +
         'svg[data-normie-vector]>:not([data-normie-layer]){display:none!important}' +
         '[data-normie-hidden]{visibility:hidden!important}[data-normie-empty],form,input,textarea,select,[contenteditable=true]{display:none!important}' +
         'html[data-normie-editing] [data-normie-hover]{outline:2px dashed #ff583c!important;outline-offset:-2px!important;cursor:pointer!important}' +

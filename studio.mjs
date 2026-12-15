@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createClones } from './studio-clones.mjs'
+import { createCatalog } from './studio-catalog.mjs'
 import { portfolioHost } from './preview-server.mjs'
 import { visitorPages } from './studio-public.mjs'
 import { createQueue, QueueFullError } from './queue.mjs'
@@ -47,6 +48,9 @@ const files = {
   '/studio': 'portfolio/index.html',
   '/studio/style.css': 'portfolio/style.css',
   '/studio/app.mjs': 'portfolio/app.mjs',
+  '/studio/gallery.mjs': 'portfolio/gallery.mjs',
+  '/studio/gallery.css': 'portfolio/gallery.css',
+  '/studio/template-cover.mjs': 'portfolio/template-cover.mjs',
   '/studio/files.mjs': 'portfolio/files.mjs',
   '/studio/model.mjs': 'portfolio/model.mjs',
   '/studio/template-model.mjs': 'portfolio/template-model.mjs',
@@ -140,7 +144,16 @@ function assets() {
   return serve
 }
 
-export function createStudio({ origin, domain = '', directory, read, mapper, resolveArchive }) {
+export function createStudio({
+  origin,
+  domain = '',
+  directory,
+  read,
+  mapper,
+  resolveArchive,
+  curator = process.env.NORMIE_TEMPLATE_OWNER?.trim(),
+  normalizer,
+}) {
   const base = new URL(origin)
   const hosted = base.protocol === 'https:'
   if (directory !== ':memory:') mkdirSync(directory, { recursive: true })
@@ -171,7 +184,8 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const left = (owner, period = month()) => creditLimit - (used.get(owner, period)?.used || 0)
   const publicLink = (slug) => (domain ? 'https://' + slug + '.' + domain : origin + '/p/' + slug)
   const serveAsset = assets()
-  const clones = createClones(db, directory, domain, spend)
+  const catalog = createCatalog(db, { hosted, directory, domain, curator })
+  const clones = createClones(db, directory, domain, spend, catalog)
   const visitors = visitorPages(db, clones)
   const publishQueue = createQueue(4)
   // SQLite reads, writes and JSON serialization run on the event loop. When
@@ -189,6 +203,8 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
     clones.revoke(owner, version)
   }
   const flow = createFlow({
+    catalog,
+    normalizer,
     read: read || cloneReader({ hosted, domain, directory, resolveArchive }),
     saveClone: clones.saveClone,
     stageClone: clones.stage,
@@ -348,6 +364,12 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       if (get && (path === '/' || path === '/studio/'))
         return res.writeHead(302, { Location: '/studio' }).end()
       if (get && Object.hasOwn(files, path)) return await serveAsset(path, req, res)
+      if (get && path.startsWith('/studio/template-cover/')) {
+        const user = auth.current(req, res)
+        const cover = user && catalog.cover(user.id, path.slice('/studio/template-cover/'.length))
+        if (!cover) return res.writeHead(404).end()
+        return res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(cover)
+      }
       if (!path.startsWith('/studio/api/') || req.headers['x-studio'] !== '1') return res.writeHead(404).end()
       const action = path.slice('/studio/api/'.length)
       if (!get && (req.method !== 'POST' || req.headers.origin !== origin)) fail(403, 'Invalid origin.')
@@ -359,6 +381,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       if (!user && action === 'me' && get) return json({ hosted, login: true })
       if (!user) fail(401, 'Sign in to continue.')
       const owner = user.id
+      if (get && action === 'templates') return json({ items: catalog.list(owner) })
       if (get && action === 'me') {
         return await profileTask(res, () => {
           const site = published.get(owner)
@@ -369,6 +392,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
             owner,
             remaining: left(owner),
             ai: flow.ai,
+            canManageTemplates: catalog.canManage(owner) && (!hosted || !!domain),
             domain,
             job: job?.state === 'working' ? job.id : null,
             site: site
@@ -388,6 +412,9 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         return json(job)
       }
       if (get) return res.writeHead(404).end()
+      if (action === 'template-preview')
+        return json(await catalog.preview(owner, await readBody(req, 2048), clones, origin))
+      if (action === 'template-edit') return json(catalog.edit(owner, await readBody(req, 18000), clones))
       if (action === 'saved' && !hosted && resolveArchive) {
         const { file } = await readBody(req, 2048)
         if (typeof file !== 'string' || !/^[\w.-]+\.zip$/.test(file)) fail(400, 'Choose a saved ZIP.')

@@ -7,6 +7,7 @@
     <link rel="icon" href="/studio/mark.svg" />
     <link rel="stylesheet" href="/studio/style.css" />
     <link rel="stylesheet" href="/studio/inspector.css" />
+    <link rel="stylesheet" href="/studio/gallery.css" />
     <script type="module" src="/studio/app.mjs"></script>
   </head>
   <body>
@@ -35,7 +36,8 @@
             <form id="import" autocomplete="off">
               <div id="source">
                 <h2>Choose your design</h2>
-                <p>We’ll build and test the page before asking for your résumé.</p>
+                <p>Preview a template or paste a portfolio URL. You can add your résumé next.</p>
+                <button id="browseTemplates" type="button" disabled>Browse templates</button>
                 <label for="reference">Website URL</label>
                 <input id="reference" inputmode="url" placeholder="https://your-site.com" maxlength="4096" />
                 <div id="library" hidden>
@@ -48,15 +50,14 @@
                     <button id="editSaved" type="button">Edit design</button>
                   </div>
                 </div>
-                <label for="template">Or start with a template</label>
+                <label for="template">Quick select</label>
                 <select id="template">
                   <option value="">Choose a template</option>
                 </select>
                 <button id="prepare" class="primary" type="submit" disabled>Clone and verify</button>
-                <p class="hint">
-                  A URL starts a full interactive build. This can take a few minutes. Templates are ready
-                  immediately.
-                </p>
+                <button id="importTemplate" type="button" class="quiet" hidden>
+                  + Import a template from a URL
+                </button>
               </div>
               <div id="verified" hidden>
                 <strong id="sourceName"></strong>
@@ -129,7 +130,7 @@
               <div class="layerTop">
                 <button id="allLayers" type="button" aria-pressed="true">Layers</button>
                 <button id="profileTab" type="button" aria-pressed="false">Profile</button>
-                  <button id="rematch" type="button" hidden>Rematch résumé</button>
+                <button id="rematch" type="button" hidden>Rematch résumé</button>
               </div>
               <div id="layerBrowser">
                 <div class="layerHeading">
@@ -322,6 +323,8 @@
           <button id="phone" aria-pressed="false">Phone</button>
         </div>
         <div id="stage">
+          <div id="galleryDock" hidden></div>
+          <div id="samplePlayback" hidden></div>
           <div id="building" hidden>
             <div>
               <span class="spinner" aria-hidden="true"></span>
@@ -338,6 +341,86 @@
         </div>
       </section>
     </main>
+    <dialog id="gallery" aria-labelledby="galleryTitle">
+      <div class="galleryBar">
+        <button id="galleryBack" hidden>‹ Back</button>
+        <h2 id="galleryTitle">Template library</h2>
+        <button id="useDesign" class="primary" hidden>Use template</button>
+        <button id="closeGallery" aria-label="Close template library">×</button>
+      </div>
+      <div id="galleryMessage" role="status" hidden></div>
+      <div id="galleryContent">
+        <div id="galleryPanel">
+          <div class="galleryFilters">
+            <div id="galleryTabs" role="group" aria-label="Template source">
+              <button data-filter="all" aria-pressed="true">All</button>
+              <button data-filter="builtin" aria-pressed="false">Built-in</button>
+              <button data-filter="shared" aria-pressed="false">Imported</button>
+              <button data-filter="draft" aria-pressed="false" hidden>Drafts</button>
+            </div>
+            <input
+              id="gallerySearch"
+              type="search"
+              placeholder="Search templates"
+              aria-label="Search templates"
+            />
+            <button id="galleryAdd" hidden>+ Import URL</button>
+          </div>
+          <div id="galleryList" aria-label="Available templates"></div>
+          <p id="galleryEmpty" hidden></p>
+          <button id="galleryRetry" hidden>Reload library</button>
+        </div>
+        <form id="galleryImport" hidden autocomplete="off">
+          <h2>Import a portfolio</h2>
+          <p>Studio saves a verified copy. AI maps names, projects, links and photos to reusable fields.</p>
+          <label
+            >Portfolio URL<input
+              id="galleryURL"
+              required
+              inputmode="url"
+              maxlength="4096"
+              placeholder="https://portfolio.example"
+          /></label>
+          <label
+            >Template name<input id="galleryName" maxlength="64" required placeholder="e.g. Studio journal"
+          /></label>
+          <p id="galleryProvider" class="hint"></p>
+          <button class="primary" id="buildTemplate">Capture and map with AI</button>
+        </form>
+        <div id="templateDetail" hidden>
+          <div id="detailFrame"></div>
+          <div id="mappingTools" hidden>
+            <label>Template name<input id="curatedName" maxlength="64" /></label>
+            <div class="mappingActions">
+              <button id="saveTemplate">Save draft</button>
+              <button class="primary" id="listTemplate">List template</button>
+            </div>
+            <h3 id="mappingCount">Field assignments</h3>
+            <p class="hint">
+              Click text or an image in the sample to assign a field. Check for original names, links and
+              artwork before listing.
+            </p>
+            <div class="mappingFilters">
+              <div id="mappingStatus" role="group" aria-label="Filter field assignments">
+                <button data-status="all">All <span></span></button>
+                <button data-status="linked">Linked <span></span></button>
+                <button data-status="cleared">Cleared <span></span></button>
+                <button data-status="original">Original <span></span></button>
+              </div>
+              <input
+                id="mappingSearch"
+                type="search"
+                aria-label="Find a field or text"
+                placeholder="Search all fields and text"
+              />
+            </div>
+            <p id="mappingEmpty" class="hint" role="status" hidden>No matching fields.</p>
+            <div id="mappingList"></div>
+            <button id="deleteTemplate">Delete template</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
     <dialog id="account">
       <h2>Portfolio studio</h2>
       <p>Use a username and a password of at least 12 characters. Keep them safe for future edits.</p>

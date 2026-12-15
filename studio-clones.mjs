@@ -2,7 +2,7 @@ import { resolve, join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { readdir, rmdir, stat, unlink } from 'node:fs/promises'
-import { playPortfolio, closePortfolios } from './preview-server.mjs'
+import { playPortfolio, closePortfolios, touchPortfolio } from './preview-server.mjs'
 import { createVideos } from './studio-videos.mjs'
 import { installClone } from './portfolio/clone-runtime.mjs'
 import { installInspector } from './portfolio/inspect-runtime.mjs'
@@ -31,9 +31,19 @@ function adapter(host) {
   return null
 }
 
-export function createClones(db, directory, domain, spend) {
+function playbackScript(parent, visuals) {
+  const prefix =
+    '(' + installClone.toString() + ')(' + JSON.stringify(parent) + ',' + (visuals?.toString() || 'null')
+  const suffix = ',' + installInspector.toString() + ')'
+  return visuals === bombayVisuals
+    ? (jsx) => prefix + ',' + JSON.stringify(bombayAssets(jsx)).replaceAll('<', '\\u003c') + suffix
+    : prefix + ',null' + suffix
+}
+
+export function createClones(db, directory, domain, spend, { usesTemplate = () => false } = {}) {
   const folder = resolve(directory, 'playback')
   const videos = createVideos(db, directory)
+  const templateOwner = 'template:' + randomUUID()
   db.exec(`CREATE TABLE IF NOT EXISTS studio_clones (
     owner TEXT NOT NULL, generation TEXT NOT NULL, archive TEXT NOT NULL, host TEXT NOT NULL,
     slots TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(owner,generation));
@@ -93,7 +103,7 @@ export function createClones(db, directory, domain, spend) {
         !closed &&
         metadata &&
         Date.now() - metadata.mtimeMs > 86400000 &&
-        (partial || !inUse.get(file.slice(0, -4)))
+        (partial || (!inUse.get(file.slice(0, -4)) && !usesTemplate(file.slice(0, -4))))
       )
         await unlink(path).catch(() => {})
     }
@@ -148,17 +158,9 @@ export function createClones(db, directory, domain, spend) {
   async function view(owner, id, parent, publication) {
     const row = lookup(owner, id, !publication)
     const file = join(folder, row.archive + '.zip')
-    const visuals = row.matched ? adapter(row.host) : null
-    const prefix =
-      '(' + installClone.toString() + ')(' + JSON.stringify(parent) + ',' + (visuals?.toString() || 'null')
-    const suffix = ',' + installInspector.toString() + ')'
-    const script =
-      visuals === bombayVisuals
-        ? (jsx) => prefix + ',' + JSON.stringify(bombayAssets(jsx)).replaceAll('<', '\\u003c') + suffix
-        : prefix + ',null' + suffix
     const url = await playPortfolio(file, parent, {
       domain,
-      script,
+      script: playbackScript(parent, row.matched ? adapter(row.host) : null),
       generation: id,
       owner,
       version: row.matched ? publication?.version : 'design',
@@ -172,6 +174,22 @@ export function createClones(db, directory, domain, spend) {
     }
     return { url, host: row.host, slots: JSON.parse(row.slots), designOnly: !row.matched }
   }
+  // Only the archive and sample fields are shared. Library previews have
+  // their own playback origin and cannot resolve any owner's video uploads.
+  async function templateView(id, design, { bindings, omit }, parent) {
+    const unavailable = () => Object.assign(Error('This template preview is unavailable.'), { status: 404 })
+    if (closed || !available(design.archive)) throw unavailable()
+    const url = await playPortfolio(join(folder, design.archive + '.zip'), parent, {
+      domain,
+      script: playbackScript(parent, adapter(design.host)),
+      generation: 'template',
+      owner: templateOwner,
+      version: id,
+      getVideo: () => undefined,
+    })
+    if (closed || !touchPortfolio(url)) throw unavailable()
+    return { url, host: design.host, slots: describe(design, bindings, omit), designOnly: false }
+  }
   return {
     saveClone,
     sweep,
@@ -184,6 +202,10 @@ export function createClones(db, directory, domain, spend) {
         .map((row) => row.generation)
     },
     view,
+    templateView,
+    revokeTemplate(id) {
+      closePortfolios(folder + sep, templateOwner, id)
+    },
     lookup,
     videos,
     revoke(owner, version) {

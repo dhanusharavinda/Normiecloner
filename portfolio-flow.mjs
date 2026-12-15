@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { captureQueue, createQueue, QueueFullError } from './queue.mjs'
 import { templates, cleanProject } from './portfolio/model.mjs'
-import { completeMatch, MatchingError, personalize } from './portfolio-ai.mjs'
+import { completeMatch, MatchingError, normalizeTemplate, personalize } from './portfolio-ai.mjs'
 import { studioProvider } from './studio-provider.mjs'
 import { templateSource } from './portfolio-source.mjs'
 import { VerificationError } from './clone-analysis.mjs'
@@ -92,7 +92,19 @@ function spareProjectLayers(elements, bindings, fields, edits) {
   return Object.keys(layers).length ? layers : undefined
 }
 
-export function createFlow({ read, hosted, mapper, left, spend, credited, month, saveClone, stageClone }) {
+export function createFlow({
+  read,
+  hosted,
+  mapper,
+  left,
+  spend,
+  credited,
+  month,
+  saveClone,
+  stageClone,
+  catalog,
+  normalizer,
+}) {
   const sources = new Map(),
     jobs = new Map(),
     running = new Set(),
@@ -134,7 +146,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       if (new Set([...jobs.keys(), ...sources.keys()]).size >= 256)
         fail(429, 'Too many requests. Try again shortly.')
     }
-    if (!left(owner) && !(!hosted && stage === 'prepare' && body.file && stageClone))
+    if (stage !== 'catalog' && !left(owner) && !(!hosted && stage === 'prepare' && body.file && stageClone))
       fail(429, 'All 10 credits used. You can still edit and publish.')
   }
 
@@ -145,6 +157,20 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       .then(() => task(job))
       .catch((error) => {
         job.state = 'failed'
+        if (stage === 'catalog') {
+          job.message =
+            error instanceof VerificationError
+              ? error.explanation
+              : error instanceof QueueFullError || error.status === 429
+                ? 'Studio is busy. Try importing again shortly.'
+                : error.status === 503
+                  ? 'Check the AI provider and model access, then try again.'
+                  : job.mapping
+                    ? 'AI could not map this design. Try a portfolio with visible text and an introduction.'
+                    : 'Could not verify this portfolio. Check the URL and try again.'
+          delete job.mapping
+          return
+        }
         if (error instanceof QueueFullError) {
           job.message =
             stage === 'prepare'
@@ -185,28 +211,76 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
     return job
   }
 
+  function addTemplate(owner, body) {
+    const name = catalog.checkImport(owner, body.libraryName)
+    const prior = check(owner, body, 'catalog')
+    if (prior) return prior
+    const url = typeof body.url === 'string' && body.url.trim()
+    if (
+      !url ||
+      url.length > 4096 ||
+      !/^https?:\/\//i.test(url) ||
+      body.file ||
+      body.template != null ||
+      body.catalogId
+    )
+      fail(400, 'Enter a public portfolio URL.')
+    const ai = provider()
+    if (!ai.id) fail(503, 'Configure AI before importing a template.')
+    if (body.provider !== ai.id) fail(409, 'Refresh Studio to check the selected AI provider.')
+    const queue = ai.id === 'ollama' ? localQueue : openAIQueue
+    return run(owner, body, 'catalog', 'Capturing portfolio', async (job) => {
+      const capture = await captures.get(url, (status, position) => {
+        job.status = status
+        job.position = position
+      })
+      if (!capture.design.archive) throw Error('Missing capture')
+      job.mapping = true
+      const mapping = await queue(
+        async () => {
+          job.status = 'Mapping reusable fields with AI'
+          delete job.position
+          const request = { elements: capture.design.elements }
+          return normalizer ? normalizer(request) : normalizeTemplate(request, await ai.options())
+        },
+        (position) => {
+          job.position = position
+          job.status = 'Queued for AI mapping · ' + position
+        },
+      )
+      job.catalogId = catalog.add(owner, name, capture, mapping)
+      delete job.mapping
+      job.state = 'template'
+    })
+  }
+
   function prepare(owner, body) {
+    if (Object.hasOwn(body, 'libraryName')) return addTemplate(owner, body)
     const prior = check(owner, body, 'prepare')
     if (prior) return prior
     const url = typeof body.url === 'string' ? body.url.trim() : ''
     const file = typeof body.file === 'string' ? body.file : ''
     const template = Number.isInteger(body.template) && !!templates[body.template]
+    const imported = typeof body.catalogId === 'string' && !!body.catalogId
     if (
-      Number(!!url) + Number(!!file) + Number(template) !== 1 ||
+      Number(!!url) + Number(!!file) + Number(template) + Number(imported) !== 1 ||
       url.length > 4096 ||
       (url && !/^https?:\/\//i.test(url)) ||
       (file && (hosted || !/^[\w.-]+\.zip$/.test(file)))
     )
       fail(400, 'Choose one design source.')
+    const selection = imported ? catalog.select(owner, body.catalogId, body.version) : null
     sources.delete(owner)
     return run(owner, body, 'prepare', template ? 'Preparing template' : 'Starting capture', async (job) => {
-      const { design, preview } = template
-        ? { design: templateSource(body.template) }
-        : await captures.get(file ? 'archive:' + file : url, (status, position) => {
-            job.status = status
-            if (position) job.position = position
-            else delete job.position
-          })
+      const { design, preview } =
+        selection ||
+        (template
+          ? { design: templateSource(body.template) }
+          : await captures.get(file ? 'archive:' + file : url, (status, position) => {
+              job.status = status
+              if (position) job.position = position
+              else delete job.position
+            }))
       const { host, elements } = design
       const staged = !hosted && file && design.archive && stageClone ? stageClone(owner, design) : null
       sources.set(owner, {
@@ -219,6 +293,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       Object.assign(job, {
         state: 'ready',
         host,
+        ...(selection ? { libraryName: selection.name } : {}),
         count: staged?.elements.length ?? elements.length,
         ...(design.review ? { review: true } : {}),
         ...(staged
@@ -317,12 +392,17 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
             new MatchingError('AI could not identify your name and headline. Check those lines and retry.'),
             { status: 502 },
           )
-        const bindings = result.bindings || {}
+        // The curated template defines the editable positions. A per-user
+        // match supplies the values and must not overwrite approved static copy.
+        const bindings = design.plan?.bindings ?? result.bindings ?? {}
+        // Keep the work heading visible if the résumé has no section title.
+        if (design.plan && !fields.section && Object.values(bindings).includes('section'))
+          fields.section = 'Selected work'
         const editable = new Set(
           design.elements.filter((e) => e.kind === 'text' || e.kind === 'link').map((e) => e.id),
         )
         const edits = Object.fromEntries(
-          Object.entries(result.edits || {}).filter(
+          Object.entries(design.plan ? {} : result.edits || {}).filter(
             ([id, text]) =>
               editable.has(id) &&
               typeof text === 'string' &&
@@ -366,7 +446,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
               period,
               design,
               bindings,
-              result.omit?.filter((id) => !layers?.[id]),
+              (design.plan?.omit ?? result.omit)?.filter((id) => !layers?.[id]),
             )
           else spend.run(owner, source.id, period)
         } catch {

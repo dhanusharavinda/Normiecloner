@@ -23,11 +23,22 @@ npm.cmd start
 
 Open [Portfolio studio](http://127.0.0.1:4177/studio). The local interactive builder also offers **Make this my portfolio** on a completed result.
 
-1. Enter a public website URL, reuse a saved interactive build locally or choose one of ten templates. A URL uses the same single-page capture and production check as the ZIP builder. For a passing build, Studio opens the first page offline, waits for the intro, checks the rendered preview and finds editable elements. Earlier errors or warnings can trigger a review notice even when the page now works. A blank page, a persistent loader or a visible scene error stops matching without using a credit. Templates supply their editable slots directly.
+1. Enter a public website URL, reuse a saved interactive build locally or open **Browse templates**. The gallery includes ten built-in designs and any listed imports. Preview a design with sample content and choose **Use template**. New URLs use the single-page capture and production check from the ZIP builder. Studio opens the first page offline, waits for the intro and finds editable elements. A blank page, persistent loader or visible scene error stops matching without using a credit.
 2. Upload a text-based PDF, DOCX or TXT résumé (up to 5 MB). Review the extracted text and trim it if needed to 9,000 characters and 160 lines. Add an optional photo. Scanned documents need a text version.
 3. AI matches résumé evidence to representative page elements. It can ask up to three questions at a time about missing details. Enter the exact public wording you want or skip optional items. A name and headline are required. When the AI has supplied a usable mapping, Studio applies valid direct answers to those fields without another model request. The final optional question offers **Skip and finish**.
 4. Choose **Edit portfolio**. On a clone, use **Inspect** to click a layer, or search **Layers** for a section, image, video or phrase. Choose **Select parent** to edit the surrounding layout. Use **Interact** to try the site's controls. Check the full width and phone previews.
 5. Review the original text, links and artwork that remain. Use **Review and publish** to create a link. Later edits stay in the local draft until you publish changes to the same address.
+
+### Creating reusable templates
+
+On the desktop, open **Start** and choose **Import URL** or **Import a template from a URL**. Hosted Studio limits this action to the [configured curator](deploy/README.md#template-curator). Each installation has its own library.
+
+1. Enter a public portfolio URL you can reuse and give it a name. **Capture and map with AI** verifies the interactive page and sends the model short text excerpts and layout details. One model request creates a draft without using a résumé or a portfolio credit. Provider usage applies.
+2. Click a phrase or image in the live sample to find its assignment. Use **Linked**, **Cleared** and **Original** to review each group. Correct the mapping, keep the original content or clear text. Check the original artwork, links, branding and any content the model missed. A draft can be reopened in **Drafts**.
+3. **List template** makes the design selectable. The gallery cover shows the original capture. The interactive preview shows fictional sample details. Selecting the template reuses the saved ZIP and field assignments. Each applicant's résumé match creates their own editable portfolio and costs one credit on completion.
+4. **Save changes** updates future selections. **Unlist** returns a template to drafts. **Delete template** removes the library entry. Existing generated portfolios keep their own field assignments and access to their capture.
+
+Imports preserve the captured frontend. Missing assets, custom canvas lettering and text baked into imagery can still need manual work. Only list templates whose retained content is suitable for reuse.
 
 ### Reopening saved projects
 
@@ -83,6 +94,7 @@ Use one non-root Node process with a persistent data directory, Chromium sandbox
 | `NORMIE_DATA_DIR` | Writable persistent directory. Defaults to `work/hosted-studio`. Use SQLite backups. |
 | `NORMIE_STUDIO_PORT` | Loopback port, default 4179 |
 | `NORMIE_CAPTURE_WORKERS` | Concurrent browser limit from 1 to 4, default 1. Start small and measure memory on your server. |
+| `NORMIE_TEMPLATE_OWNER` | Account ID allowed to import and manage shared designs on a hosted installation. Leave empty to disable hosted curation. |
 | `OPENAI_API_KEY` | Server-side key for résumé matching. Keep it outside the checkout. |
 
 Proxy the editor and wildcard hostnames to the studio listener only. Preserve the requested Host, overwrite X-Real-IP with the actual client IP and allow requests up to 1.5 MB. Allow 20 MiB on the video upload route `/studio/api/video`. Keep the local ZIP server on port 4177 private. Isolate the browser process from internal services at the network layer. Hosted accounts use usernames and passwords with no recovery flow. Each account owns one site. Changing its address or unpublishing releases the previous address. The in-memory queue expires on restart. Public URL captures can be reused for ten minutes. Identical archives share disk space. Back up the `playback/` and `videos/` directories alongside SQLite.

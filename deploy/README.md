@@ -43,6 +43,21 @@ sudo systemd-run --wait --pipe --collect --uid=normie --gid=normie \
   /usr/bin/node studio-check.mjs
 ```
 
+## Template curator
+
+Hosted Studio requires a wildcard playback domain and AI provider for importing designs. Create the curator's account first. On the server, look up the account ID using the actual data directory and username. The example uses the standard directory and an account called `designer`.
+
+```sh
+sudo -u normie -H node --input-type=module -e '
+  import { DatabaseSync } from "node:sqlite"
+  const db = new DatabaseSync(process.argv[1], {readOnly: true})
+  console.log(db.prepare("SELECT id FROM studio_accounts WHERE username = ?").get(process.argv[2])?.id)
+  db.close()
+' /var/lib/normie/studio.sqlite designer
+```
+
+Set `NORMIE_TEMPLATE_OWNER` to that account's UUID in the service environment and restart during a quiet period. Only this account can create drafts and manage the shared library. Leave it empty to allow selection of existing listed designs only. SQLite stores names, field assignments, original preview images and references to ZIPs under `playback/`. Include both locations in backups. Removing a template releases its archive for cleanup once other projects no longer reference it.
+
 ## Checking capacity
 
 On a staging host with the same resources as production, run `npm run test:load -- 50` followed by `npm run test:load -- 100`. Each simulated owner has a separate IP address. Users sharing a public IP are still subject to the combined limit of 10 signups or login attempts per minute. Timings are in milliseconds. The p95 column shows the time that 95% of requests or workflows finished within.
