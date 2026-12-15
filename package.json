@@ -14,10 +14,14 @@
   },
   "name": "normie",
   "version": "1.0.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test *.test.mjs",
     "studio": "node studio-server.mjs",
+    "studio:check": "node studio-check.mjs",
     "setup": "node setup.mjs"
   },
   "private": true

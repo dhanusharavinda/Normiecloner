@@ -21,6 +21,9 @@ function designs(read) {
     pending = new Map()
   return async (address, progress) => {
     const key = hash(address)
+    // A local file may have been replaced under the same name. Only
+    // concurrent reads can share that result, never a later editor visit.
+    const savedFile = address.startsWith('archive:')
     if (cache.get(key)?.until > Date.now()) return cache.get(key).value
     if (!pending.has(key)) {
       const listeners = new Set([progress])
@@ -33,9 +36,11 @@ function designs(read) {
       )
         .then((value) => {
           if (!value?.elements?.length || !value.preview?.length) throw Error('Empty capture')
-          cache.delete(key)
-          cache.set(key, { value, until: Date.now() + 600000 })
-          if (cache.size > 32) cache.delete(cache.keys().next().value)
+          if (!savedFile) {
+            cache.delete(key)
+            cache.set(key, { value, until: Date.now() + 600000 })
+            if (cache.size > 32) cache.delete(cache.keys().next().value)
+          }
           return value
         })
         .finally(() => pending.delete(key))
@@ -70,7 +75,9 @@ function spareProjectLayers(elements, bindings, fields, edits) {
 export function createFlow({ read, hosted, mapper, left, spend, credited, month, saveClone, stageClone }) {
   const sources = new Map(),
     jobs = new Map(),
+    running = new Set(),
     readDesign = designs(read)
+  let closed = false
   const provider = () => (mapper ? { id: 'openai' } : studioProvider(hosted))
   const openAIQueue = createQueue(3)
   const localQueue = createQueue(1)
@@ -82,7 +89,9 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
   expiry.unref()
 
   function check(owner, body, stage) {
+    if (closed) fail(503, 'Studio is shutting down. Try again shortly.')
     if (typeof body.requestId !== 'string' || !uuid.test(body.requestId)) fail(400, 'Invalid request ID.')
+    if (jobs.get(owner)?.expires < Date.now()) jobs.delete(owner)
     const last = jobs.get(owner)
     if (last?.id === body.requestId && last.stage === stage) return last
     if (credited.get(owner, body.requestId)) fail(409, 'This request has already completed.')
@@ -95,7 +104,7 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
   function run(owner, body, stage, status, task) {
     const job = { id: body.requestId, stage, status, state: 'working' }
     jobs.set(owner, job)
-    Promise.resolve()
+    const work = Promise.resolve()
       .then(() => task(job))
       .catch((error) => {
         job.state = 'failed'
@@ -126,7 +135,9 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       })
       .finally(() => {
         job.expires = Date.now() + (stage === 'prepare' ? ttl : 180000)
+        running.delete(work)
       })
+    running.add(work)
     return job
   }
 
@@ -211,7 +222,6 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
       fail(400, 'Please answer the required questions.')
     if (source.round && (source.digest !== hash(text) || body.round !== source.round))
       fail(409, 'Your résumé changed. Restart matching to use the new version.')
-    const period = month()
     const { design } = source
     const pairs = questions.map((item, i) => ({ question: item.question, answer: answers[i] }))
     const history = [...(source.history || []), ...pairs]
@@ -298,6 +308,8 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
           generation: source.generation,
           clone: !!design.archive,
         })
+        // A queued request can finish after the UTC month has changed.
+        const period = month()
         try {
           if (project.clone)
             saveClone(
@@ -333,6 +345,15 @@ export function createFlow({ read, hosted, mapper, left, spend, credited, month,
     jobs,
     prepare,
     generate,
-    close: () => clearInterval(expiry),
+    // Jobs continue after the HTTP response, including work still waiting
+    // for a capture or model lane. Drain before closing the SQLite handle.
+    async drain() {
+      closed = true
+      await Promise.allSettled(running)
+    },
+    close() {
+      closed = true
+      clearInterval(expiry)
+    },
   }
 }

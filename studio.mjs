@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { createClones } from './studio-clones.mjs'
 import { portfolioHost } from './preview-server.mjs'
 import { mountClone } from './portfolio/clone-view.mjs'
-import { gzipSync } from 'node:zlib'
+import { gzip as compress, gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
 import { minify } from 'terser'
 import { createAuth } from './studio-auth.mjs'
 import { cloneReader, archiveDigest } from './portfolio-source.mjs'
@@ -17,6 +18,13 @@ import { renderPage, escape } from './portfolio/render.mjs'
 import { animate } from './portfolio/motion.mjs'
 
 const root = import.meta.dirname
+const gzipAsync = promisify(compress)
+function acceptsGzip(req) {
+  return (req.headers['accept-encoding'] || '').split(',').some((part) => {
+    const [encoding, quality] = part.trim().split(/\s*;\s*q\s*=\s*/i)
+    return encoding.toLowerCase() === 'gzip' && (quality === undefined || Number(quality) > 0)
+  })
+}
 const creditLimit = 10
 const hash = (text) => createHash('sha256').update(text).digest('base64')
 const validSlug = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/
@@ -107,7 +115,7 @@ function assets() {
       return res.end()
     }
     res.setHeader('Content-Type', mime)
-    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '') && packed.length < data.length) {
+    if (acceptsGzip(req) && packed.length < data.length) {
       res.setHeader('Content-Encoding', 'gzip')
       return res.end(packed)
     }
@@ -128,6 +136,7 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
     CREATE TABLE IF NOT EXISTS sites(owner TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, version TEXT NOT NULL,
       project TEXT NOT NULL, html BLOB NOT NULL, packed BLOB NOT NULL);`)
   const auth = createAuth(db, { hosted, qa: base.port === '4187' })
+  const probe = db.prepare('SELECT 1 FROM sites LIMIT 1')
   const used = db.prepare('SELECT COUNT(*) AS used FROM import_receipts WHERE owner=? AND month=?')
   const credited = db.prepare('SELECT 1 FROM import_receipts WHERE owner=? AND request=?')
   const spend = db.prepare('INSERT INTO import_receipts VALUES (?,?,?)')
@@ -159,19 +168,50 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
   const motionScript = scriptFor(animate)
   const portraitScript = scriptFor(animatePortrait)
   const digest = hash(motionScript)
+  function unavailable(res, status = 404) {
+    const message =
+      status === 503
+        ? 'Please try again in a few minutes.'
+        : 'Check the address or ask the owner for a new link.'
+    res.writeHead(status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      'X-Robots-Tag': 'noindex',
+      ...(status === 503 ? { 'Retry-After': '60' } : {}),
+    })
+    res.end(
+      '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<title>Portfolio unavailable</title><style>body{background:#fffcf8;color:#112d3b;font:1rem/1.5 system-ui;margin:16vh auto;padding:24px;max-width:34rem}h1{line-height:1.15}</style>' +
+        '<main><strong>Normie</strong><h1>This portfolio is unavailable</h1><p>' +
+        message +
+        '</p></main></html>',
+    )
+  }
   async function serveSite(slug, req, res) {
-    if (!validSlug.test(slug)) return res.writeHead(404).end()
-    const gzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '')
+    if (!validSlug.test(slug)) return unavailable(res)
+    const gzip = acceptsGzip(req)
     const row = live.get(Number(gzip), slug)
-    if (!row) return res.writeHead(404).end()
+    if (!row) return unavailable(res)
     if (row.interactive) {
       const project = JSON.parse(row.interactive)
-      // Keep hidden uploads restorable in the owner's editor only.
-      for (const layer of Object.values(project.layers || {})) if (layer.hidden) delete layer.video
-      const view = await clones.view(row.owner, project.generation, new URL(publicLink(slug)).origin, {
-        project,
-        version: row.version,
-      })
+      // The public player only needs structural state for a removed layer.
+      // Keep its individual replacements in the owner's editor.
+      for (const [id, layer] of Object.entries(project.layers || {})) {
+        if (!layer.hidden) continue
+        project.layers[id] = { hidden: true, add: layer.add, order: layer.order }
+        delete project.edits?.[id]
+        delete project.imageEdits?.[id]
+      }
+      let view
+      try {
+        view = await clones.view(row.owner, project.generation, new URL(publicLink(slug)).origin, {
+          project,
+          version: row.version,
+        })
+      } catch (error) {
+        return unavailable(res, error.status === 404 ? 404 : 503)
+      }
       const data = JSON.stringify({ view, project }).replaceAll('<', '\\u003c')
       const script =
         'const {view,project}=' +
@@ -197,8 +237,9 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
           "; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       )
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.setHeader('Vary', 'Accept-Encoding')
       if (gzip) res.setHeader('Content-Encoding', 'gzip')
-      return res.end(gzip ? gzipSync(html, { level: 3 }) : html)
+      return res.end(gzip ? await gzipAsync(html, { level: 3 }) : html)
     }
     const tag = '"' + row.version + '"'
     res.setHeader('ETag', tag)
@@ -224,7 +265,9 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('Cache-Control', 'no-store')
     try {
-      const hostname = req.headers.host || ''
+      const hostname = (req.headers.host || '').toLowerCase()
+      if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\'))
+        return res.writeHead(400).end()
       const url = new URL(req.url, origin)
       const path = url.pathname
       const get = req.method === 'GET' || req.method === 'HEAD'
@@ -233,6 +276,10 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
         if (domain && hostname.endsWith('.' + domain) && path === '/' && get)
           return await serveSite(hostname.slice(0, -domain.length - 1), req, res)
         return res.writeHead(404).end()
+      }
+      if (hosted && get && (path === '/healthz' || path === '/readyz')) {
+        const ok = path === '/healthz' || handle.ready()
+        return json({ ok }, ok ? 200 : 503)
       }
       if (get && !domain && path.startsWith('/p/')) return await serveSite(path.slice(3), req, res)
       res.setHeader('X-Robots-Tag', 'noindex, nofollow')
@@ -366,7 +413,26 @@ export function createStudio({ origin, domain = '', directory, read, mapper, res
       )
     }
   }
+  let closed = false,
+    draining = false
+  handle.ready = () => {
+    if (closed || draining || !flow.ai) return false
+    try {
+      probe.get()
+      return true
+    } catch {
+      return false
+    }
+  }
+  handle.drain = async () => {
+    draining = true
+    const pending = [...flow.jobs.values()].some((job) => job.state === 'working')
+    await flow.drain()
+    return pending
+  }
   handle.close = () => {
+    if (closed) return
+    closed = true
     clones.close()
     flow.close()
     db.close()

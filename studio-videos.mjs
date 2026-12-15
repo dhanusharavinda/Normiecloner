@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { createWriteStream, existsSync } from 'node:fs'
+import { createWriteStream, renameSync, statSync } from 'node:fs'
 import { mkdir, open, readdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -92,7 +92,6 @@ export function createVideos(db, directory) {
     'SELECT count(*) AS files, coalesce(sum(bytes),0) AS bytes FROM studio_videos WHERE owner=?',
   )
   const duplicate = db.prepare('SELECT id FROM studio_videos WHERE owner=? AND generation=? AND digest=?')
-  const forget = db.prepare('DELETE FROM studio_videos WHERE id=?')
   const find = db.prepare('SELECT type,bytes,used FROM studio_videos WHERE owner=? AND generation=? AND id=?')
   const current = db.prepare('SELECT 1 FROM sites WHERE owner=? AND version=?')
   const touch = db.prepare('UPDATE studio_videos SET used=? WHERE id=?')
@@ -103,6 +102,10 @@ export function createVideos(db, directory) {
   )
   const exists = db.prepare('SELECT 1 FROM studio_videos WHERE id=?')
   const active = new Set()
+  function available(id, bytes) {
+    const meta = statSync(join(folder, id), { throwIfNoEntry: false })
+    return meta?.isFile() && meta.size === bytes
+  }
 
   async function upload(owner, generation, req) {
     const type = req.headers['content-type']?.split(';')[0]
@@ -135,11 +138,17 @@ export function createVideos(db, directory) {
         fail(400, 'This file has no supported MP4 or WebM video track.')
       const digest = hasher.digest('hex')
       const previous = duplicate.get(owner, generation, digest)
-      if (previous && existsSync(join(folder, previous.id))) {
+      if (previous) {
+        // A restored database can reference a missing or partial media file.
+        // Relink the verified bytes under the existing ID so every draft and
+        // publication referring to that upload recovers without republishing.
+        if (!available(previous.id, bytes)) {
+          renameSync(file, join(folder, previous.id))
+          saved = true
+        }
         touch.run(Date.now(), previous.id)
         return previous
       }
-      if (previous) forget.run(previous.id)
       const usage = count.get(owner)
       if (usage.files >= 16 || usage.bytes + bytes > 4 * maxBytes)
         fail(
@@ -157,7 +166,8 @@ export function createVideos(db, directory) {
 
   function validate(owner, project) {
     for (const id of selected(project)) {
-      if (!idPattern.test(id) || !find.get(owner, project.generation, id) || !existsSync(join(folder, id)))
+      const row = idPattern.test(id) && find.get(owner, project.generation, id)
+      if (!row || !available(id, row.bytes))
         fail(400, 'A video is no longer available for this portfolio. Upload it again or reset the video.')
     }
   }
@@ -168,7 +178,7 @@ export function createVideos(db, directory) {
       if (!idPattern.test(id)) return
       if (allowed && (!allowed.has(id) || !current.get(owner, version))) return
       const row = find.get(owner, generation, id)
-      if (!row) return
+      if (!row || !available(id, row.bytes)) return
       if (row.used < Date.now() - 3600000) touch.run(Date.now(), id)
       return { file: join(folder, id), length: row.bytes, type: row.type }
     }

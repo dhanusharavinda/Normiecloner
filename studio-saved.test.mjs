@@ -134,7 +134,26 @@ test(
       mimeType: 'text/plain',
       buffer: Buffer.from('Riley Hart\nProduct designer\nI design accessible interfaces.'),
     })
+    // Reload between the server committing the credit and the browser
+    // receiving the result. The saved design and the match must both survive.
+    let finished
+    const committed = new Promise((resolve) => {
+      finished = resolve
+    })
+    await page.route('**/studio/api/job?*', async (route) => {
+      const response = await route.fetch()
+      if ((await response.json()).state === 'done') {
+        finished()
+        return route.abort()
+      }
+      await route.fulfill({ response })
+    })
     await page.click('#create')
+    await committed
+    const pending = await page.evaluate(() => JSON.stringify(sessionStorage))
+    assert.doesNotMatch(pending, /Riley Hart|Product designer|accessible interfaces/)
+    await page.unroute('**/studio/api/job?*')
+    await page.reload()
     await page.locator('#complete').waitFor()
     await text('h1', 'Product designer')
     await text('strong', 'Riley Hart')

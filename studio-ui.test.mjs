@@ -9,6 +9,98 @@ import { createStudio } from './studio.mjs'
 import { preset } from './portfolio/model.mjs'
 
 test(
+  'hosted account recovers a lost match response and resumes editing after sign-in',
+  { timeout: 60000 },
+  async (t) => {
+    // Loopback is a browser secure context. Emulate the HTTPS proxy's
+    // upstream Origin header while retaining normal browser cookie handling.
+    let studio,
+      browser,
+      requests = 0
+    const server = createServer((req, res) => {
+      if (req.headers.origin === local) req.headers.origin = origin
+      return studio(req, res)
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const local = 'http://127.0.0.1:' + server.address().port
+    const origin = local.replace('http:', 'https:')
+    studio = createStudio({
+      origin,
+      directory: ':memory:',
+      mapper: async () => {
+        requests++
+        return {
+          fields: { name: 'Mika Lee', headline: 'Tools for writers' },
+          bindings: { e1: 'name', e3: 'headline' },
+        }
+      },
+    })
+    t.after(async () => {
+      await browser?.close()
+      studio.close()
+      server.close()
+    })
+    browser = await launchBrowser()
+    const page = await browser.newPage()
+    page.setDefaultTimeout(15000)
+    const errors = []
+    page.on('pageerror', (err) => errors.push(err.message))
+    const signIn = async (action) => {
+      await page.fill('#auth [name=username]', 'mika')
+      await page.fill('#auth [name=password]', 'a fictional password')
+      await Promise.all([page.waitForEvent('load'), page.click('#auth button[value=' + action + ']')])
+      await page.locator('#logout').waitFor()
+    }
+    await page.goto(local + '/studio')
+    await signIn('signup')
+    await page.selectOption('#template', '0')
+    await page.click('#prepare')
+    await page.locator('#upload').waitFor()
+    await page.setInputFiles('#file', {
+      name: 'resume.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Mika Lee\nTools for writers'),
+    })
+    let lost = 0
+    await page.route('**/studio/api/import', async (route) => {
+      await route.fetch()
+      lost++
+      await route.fulfill({ status: 502, contentType: 'text/html', body: '<p>Gateway failure</p>' })
+    })
+    await page.click('#create')
+    await page.waitForSelector('#complete')
+    assert.equal(lost, 1)
+    assert.equal(requests, 1)
+    assert.match(await page.innerText('#cost'), /9 of 10/)
+    await page.click('#editPortfolio')
+    await page.fill('[name=headline]', 'Edited heading')
+    await page.click('#publish')
+    await page.click('#confirm')
+    await page.waitForSelector('#published:visible')
+    assert.equal(await page.getAttribute('#published', 'href'), origin + '/p/mika-lee')
+    await page.keyboard.press('Escape')
+    await page.click('#logout')
+    await page.waitForSelector('#auth')
+    await page.evaluate(() => localStorage.clear())
+    await signIn('login')
+    await page.locator('[name=headline]').waitFor()
+    assert.equal(await page.inputValue('[name=headline]'), 'Edited heading')
+    await page.fill('[name=headline]', 'Private draft')
+    await page.context().clearCookies()
+    await page.click('#publish')
+    await page.click('#confirm')
+    await page.locator('#auth').waitFor()
+    assert.match(await page.innerText('#authError'), /session expired/i)
+    await signIn('login')
+    await page.locator('[name=headline]').waitFor()
+    assert.equal(await page.inputValue('[name=headline]'), 'Private draft')
+    assert.equal(requests, 1)
+    assert.deepEqual(errors, [])
+  },
+)
+
+test(
   'verified clone, résumé and AI questions flow through the editor into a revocable site',
   { timeout: 45000 },
   async (t) => {

@@ -16,6 +16,9 @@ Thumbs.db
 *.pem
 *.key
 *.dpapi
+*.sqlite
+*.sqlite-*
+*.env
 *.pfx
 *.p12
 .npmrc

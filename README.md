@@ -1,6 +1,6 @@
 # Normie
 
-![Normie — Turn websites into editable code](normie-card.png)
+![Normie turns websites into editable code](normie-card.png)
 
 Normie turns a public website URL into an editable project you can preview and download. Choose a single page or up to five pages from one site. Compare screenshots at desktop and mobile sizes, inspect the quality report, and reopen earlier builds from Downloads.
 
@@ -64,11 +64,15 @@ On the VPS, configure `OPENAI_API_KEY` in the server's own secret environment. A
 
 The browser reads the résumé file. The server processes extracted text, design labels and answers in memory. OpenAI mode sends these to OpenAI with `store: false`, subject to [API data controls](https://developers.openai.com/api/docs/guides/your-data). Inactive interviews expire after about 20 minutes. The browser saves the draft locally. Captured scripts run inside the separate frame with access to displayed fields and images during editing and after publication. Only include information intended for public display.
 
-The server saves account and credit records, clone selectors and field mappings, and published fields, edits and images in SQLite. It retains verified ZIPs under `playback/` in the data directory. Unpublished mappings expire 90 days after creation. Unreferenced archives become eligible for hourly cleanup after 24 hours. Published builds remain available until unpublished or replaced. Clearing local browser cookies loses ownership of local links.
+The server saves account and credit records, clone selectors and field mappings, and published fields, edits and images in SQLite. It retains verified ZIPs under `playback/` in the data directory. Unpublished mappings expire after 90 days without editor activity, tracked daily. Unreferenced archives become eligible for hourly cleanup after 24 hours. Published builds remain available until unpublished or replaced. Clearing local browser cookies loses ownership of local links.
+
+If a connection drops during matching, the same tab checks the original job before starting another request. Reload promptly. Completed results stay available for about three minutes on the running server. The tab keeps a temporary reference to the job without saving the résumé or interview answers. Reopening an unfinished interview may require a new upload.
 
 Each owner has 10 credits per UTC calendar month. A completed AI-generated draft costs one credit, including follow-up answers. Checking a clone, failed matches, edits and publishing cost no credits. The local ZIP builder remains a separate single-user tool.
 
 ### Self-hosted portfolios
+
+Follow the [Linux deployment and rollback guide](deploy/README.md) for a systemd service, HTTPS proxy and release checks. From the service environment, run `npm run studio:check` before releasing. Monitor `/healthz` and `/readyz` on the editor host. Verify model access separately.
 
 Use one non-root Node process with a persistent data directory, Chromium sandbox support and an HTTPS reverse proxy. Install dependencies with `npm ci`, run `npm run setup`, and install the OS dependencies for Chromium if needed. Run `npm run studio` with these environment variables.
 
@@ -79,6 +83,7 @@ Use one non-root Node process with a persistent data directory, Chromium sandbox
 | `NORMIE_DATA_DIR` | Writable persistent directory. Defaults to `work/hosted-studio`. Use SQLite backups. |
 | `NORMIE_STUDIO_PORT` | Loopback port, default 4179 |
 | `NORMIE_CAPTURE_WORKERS` | Concurrent browser limit from 1 to 4, default 1. Start small and measure memory on your server. |
+| `OPENAI_API_KEY` | Server-side key for résumé matching. Keep it outside the checkout. |
 
 Proxy the editor and wildcard hostnames to the studio listener only. Preserve the requested Host, overwrite X-Real-IP with the actual client IP and allow requests up to 1.5 MB. Allow 20 MiB on the video upload route `/studio/api/video`. Keep the local ZIP server on port 4177 private. Isolate the browser process from internal services at the network layer. Hosted accounts use usernames and passwords with no recovery flow. Each account owns one site. Changing its address or unpublishing releases the previous address. The in-memory queue expires on restart. Public URL captures can be reused for ten minutes. Identical archives share disk space. Back up the `playback/` and `videos/` directories alongside SQLite.
 

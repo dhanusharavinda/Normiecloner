@@ -1,0 +1,31 @@
+[Unit]
+Description=Normie Portfolio Studio
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=normie
+Group=normie
+WorkingDirectory=/opt/normie
+StateDirectory=normie
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/normie
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+EnvironmentFile=/etc/normie/studio.env
+ExecStart=/usr/bin/node studio-server.mjs
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=375
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/normie/work/quality-runtime
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

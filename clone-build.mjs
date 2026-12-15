@@ -2,6 +2,7 @@ import {gallery} from './media-gallery.mjs'
 import {sample,settle,tagCanvas} from './motion.mjs'
 import {archive,localPath} from './archive.mjs'
 import {emit} from './emit.mjs'
+import {packCapture} from './quality-pack.mjs'
 import {launchBrowser,devices} from './browser.mjs'
 import {zipSync,strToU8} from 'fflate'
 import fs from 'node:fs'
@@ -248,8 +249,8 @@ export async function build(j,url,count,interactive,{privateFile,hosted=false}={
  }
  const json=JSON.stringify
  for(let i=0;i<pages.length;i++)await emit(pages[i],i,pages,put)
- put('ready.mjs',fs.readFileSync('ready.mjs'))
- put('compare.mjs',fs.readFileSync('compare.mjs'))
+ put('ready.mjs',fs.readFileSync(path.join(import.meta.dirname,'ready.mjs')))
+ put('compare.mjs',fs.readFileSync(path.join(import.meta.dirname,'compare.mjs')))
  put('next.config.mjs','export default {devIndicators:false,outputFileTracingRoot:process.cwd()}')
  put('pages/_app.jsx','import "../styles.css"\nexport default function App({ Component, pageProps }) {return <Component {...pageProps}/>}')
  put('styles.css','@import "tailwindcss/utilities" layer(utilities) source(none);')
@@ -282,7 +283,7 @@ export async function build(j,url,count,interactive,{privateFile,hosted=false}={
  await browser.close()
  j.status='Packing ZIP'
  if(privateFile){
-  fs.writeFileSync(privateFile,zipSync(files,{level:2}),{flag:'wx'})
+  await packCapture(files,privateFile,controller.signal)
   return
  }
  const name=new URL(url).hostname.replace(/[^a-z0-9-]/gi,'-')+'-'+Date.now()+'.zip'

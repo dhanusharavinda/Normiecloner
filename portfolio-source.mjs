@@ -1,5 +1,5 @@
-import { mkdtemp, mkdir, unlink, rmdir, copyFile, constants, utimes } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { mkdtemp, mkdir, unlink, rmdir, copyFile, constants, utimes, rename } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import path from 'node:path'
 import { build } from './clone-build.mjs'
@@ -47,18 +47,37 @@ export async function archiveDigest(file) {
 }
 
 async function retainCapture(file, directory) {
-  const archive = await archiveDigest(file)
   const folder = path.resolve(directory, 'playback')
   await mkdir(folder, { recursive: true })
-  const target = path.join(folder, archive + '.zip')
+  // Verify, hash and publish the same private snapshot. A saved download
+  // may change while Chromium is measuring it. Never expose a partial copy
+  // at the final path, even if a previous process died during a write.
+  const pending = path.join(folder, '.capture-' + randomUUID() + '.part')
   try {
-    await copyFile(file, target, constants.COPYFILE_EXCL)
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error
+    await copyFile(file, pending, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+    const now = new Date()
+    await utimes(pending, now, now)
+    const result = await analyzeClone(pending)
+    const archive = await archiveDigest(pending)
+    const target = path.join(folder, archive + '.zip')
+    // Windows can lock the target while another preview has it open.
+    // Reuse it only after confirming the bytes, including after a crash.
+    let intact = false
+    try {
+      if ((await archiveDigest(target)) === archive) {
+        await utimes(target, now, now)
+        intact = true
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    if (!intact) await rename(pending, target)
+    return { ...result, archive }
+  } finally {
+    await unlink(pending).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
   }
-  const now = new Date()
-  await utimes(target, now, now)
-  return archive
 }
 
 export function cloneReader({ hosted, directory, resolveArchive, domain }) {
@@ -68,9 +87,7 @@ export function cloneReader({ hosted, directory, resolveArchive, domain }) {
       const file = address.slice(8)
       if (hosted || !resolveArchive || !/^[\w.-]+\.zip$/.test(file)) throw Error('Invalid archive')
       progress('Checking saved playback')
-      const path = resolveArchive(file)
-      const result = await analyzeClone(path)
-      return { ...result, file, archive: await retainCapture(path, directory) }
+      return { ...(await retainCapture(resolveArchive(file), directory)), file }
     }
     const url = publicURL(address)
     const folder = path.resolve(directory, 'captures')
@@ -86,8 +103,7 @@ export function cloneReader({ hosted, directory, resolveArchive, domain }) {
     try {
       await build(job, url.href, 1, true, { privateFile, hosted })
       progress('Checking the cloned page and measuring its elements')
-      const result = await analyzeClone(privateFile)
-      return { ...result, archive: await retainCapture(privateFile, directory) }
+      return await retainCapture(privateFile, directory)
     } finally {
       await unlink(privateFile).catch((error) => {
         if (error.code !== 'ENOENT') throw error

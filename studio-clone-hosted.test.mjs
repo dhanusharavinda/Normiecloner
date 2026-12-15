@@ -80,10 +80,20 @@ test('hosted clones separate Studio, published pages and revocable wildcard play
   const { id } = await run('prepare', { url: 'https://layout.example' }, 'ready')
   const { project } = await run('import', { sourceId: id, text: 'Ari\nDesigner' }, 'done')
   const draft = new URL((await api('play', { id })).url)
+  project.layers = {
+    a0123456789ab: {
+      add: { after: 'e1', tag: 'a' },
+      hidden: true,
+      text: 'Private replacement',
+      href: 'https://example.org/private-asset',
+    },
+  }
   const site = await api('publish', { slug: 'ari', version: null, project })
   assert.equal(site.url, 'https://ari.' + domain)
   const shell = await proxy(site.url)
   assert.equal(shell.status, 200)
+  assert.doesNotMatch(shell.data, /Private replacement|private-asset/)
+  assert.equal((await api('me')).site.project.layers.a0123456789ab.text, 'Private replacement')
   const live = new URL(shell.data.match(/"url":"(https:\/\/play-[^"]+)"/)[1])
   assert.notEqual(live.host, draft.host)
   assert.ok(shell.headers['content-security-policy'].includes('frame-src ' + live.origin + ';'))
@@ -106,6 +116,9 @@ test('hosted clones separate Studio, published pages and revocable wildcard play
     assert.equal((await proxy(url.origin + '/studio/api/me', internal)).status, 404)
   }
   await api('unpublish', { version: site.version })
-  assert.equal((await proxy(site.url)).status, 404)
+  const removed = await proxy(site.url)
+  assert.equal(removed.status, 404)
+  assert.match(removed.data, /This portfolio is unavailable/)
+  assert.doesNotMatch(removed.data, /Private replacement|Ari|Designer/)
   assert.equal((await proxy(live, iframe)).status, 404)
 })

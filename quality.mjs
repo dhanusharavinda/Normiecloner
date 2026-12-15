@@ -25,7 +25,7 @@ export async function verify(ctx,run=preview){
     if(!ctx.interactive)try{await saveRenderedPages(base,pages,ctx.put)}
     catch{report.warnings.push('React preview unavailable. Open the downloaded project locally.')}
     return report
-   })
+   },ctx.signal)
    build='passed'
    attempts.push({attempt,missing:report.missing,errors:report.errors})
    result=report
@@ -39,6 +39,7 @@ export async function verify(ctx,run=preview){
    if(!report.frames.length)continue
    break
   }catch(e){
+   ctx.signal?.throwIfAborted()
    attempts.push({attempt,failure:e.message.replaceAll(process.cwd(),'[project]').slice(0,850)})
    if(attempt===2&&!result)throw Error('Verification failed twice. '+e.message.slice(-230))
   }

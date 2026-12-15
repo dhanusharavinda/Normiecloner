@@ -81,13 +81,32 @@ const templateInspector = templateTools({
   canEdit: () => !busy && canEdit(),
 })
 async function api(action, body) {
-  const res = await fetch('/studio/api/' + action, {
-    method: body ? 'POST' : 'GET',
-    headers: { 'X-Studio': '1', 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  const data = await res.json()
-  if (!res.ok) throw Error(data.error || 'Please try again.')
+  let res, data
+  try {
+    res = await fetch('/studio/api/' + action, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'X-Studio': '1', 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(60000),
+    })
+    data = await res.json()
+  } catch {
+    // Proxies can return HTML error pages. Never put their text in the editor.
+  }
+  if (!res?.ok || !data) {
+    const transient = !res || (res.status >= 500 && (!body || !data?.error)) || (res.ok && !data)
+    if (res?.status === 401 && user?.hosted) {
+      if (saveTimer) persist()
+      $('share').close()
+      $('authError').textContent = 'Your session expired. Sign in again to continue.'
+      if (!$('account').open) $('account').showModal()
+    }
+    const fallback =
+      res?.status === 413
+        ? 'This upload is too large for the server.'
+        : 'Could not reach Studio. Check your connection and try again.'
+    throw Object.assign(Error(data?.error || fallback), { transient, status: res?.status })
+  }
   return data
 }
 function note(message = '', error = false) {
@@ -408,7 +427,9 @@ function upload(parent, field, labelText) {
     changed()
   }
   picker.onchange = async () => {
-    if (!picker.files.length) return
+    if (!picker.files.length || busy || filePending) return
+    filePending = true
+    price()
     picker.disabled = true
     try {
       const data = await imageData(picker.files[0])
@@ -423,6 +444,8 @@ function upload(parent, field, labelText) {
     } finally {
       picker.disabled = false
       picker.value = ''
+      filePending = false
+      price()
     }
   }
   parent.append(label, remove)
@@ -545,6 +568,7 @@ function price() {
   $('savedActions').hidden = !localFile
   if (localFile) $('openSaved').href = '/result?' + new URLSearchParams({ file, preview: '1' })
   $('editSaved').disabled = !!(busy || filePending)
+  $('reset').disabled = $('clear').disabled = busy || filePending
   $('editDesign').hidden = !design
   $('rematch').hidden = !savedBuild?.file || design || !!user?.hosted
   $('rematch').disabled = !ready
@@ -654,8 +678,8 @@ $('rematch').onclick = async () => {
   if (!savedBuild?.file || savedBuild.staged || !user.remaining) return
   const file = savedBuild.file
   await runImport(async () => {
-    await follow(await api('prepare', { file, requestId: crypto.randomUUID() }))
-    if (savedBuild.staged)
+    await trackJob({ file })
+    if (savedBuild?.staged)
       note(
         'New match from the saved design. Your published site stays unchanged until you publish again. One credit when finished.',
       )
@@ -720,7 +744,62 @@ function ask() {
   show('interview')
   requestAnimationFrame(() => $('answer').focus())
 }
-async function follow(job, editFirst = false) {
+// A response can be lost after a paid match finishes. Keep only the job ID
+// and local build reference in this tab, never the résumé or interview.
+function rememberPending(value) {
+  try {
+    if (value) sessionStorage.setItem(key + '-pending', JSON.stringify(value))
+    else sessionStorage.removeItem(key + '-pending')
+  } catch {}
+}
+function pendingJob() {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(key + '-pending'))
+    if (/^[a-f0-9-]{36}$/.test(pending?.id)) return pending
+  } catch {}
+}
+async function jobStatus(id) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await api('job?id=' + encodeURIComponent(id))
+    } catch (err) {
+      if (!err.transient) throw err
+      if (attempt === 2)
+        throw Object.assign(Error('Connection interrupted. Reload Studio to recover this import.'), {
+          transient: true,
+        })
+      note('Reconnecting to your import…')
+      await new Promise((resolve) => setTimeout(resolve, 750 * (attempt + 1)))
+    }
+  }
+}
+async function trackJob(body, editFirst = false, resume) {
+  const pending = resume || {
+    id: crypto.randomUUID(),
+    editFirst,
+    build: body.sourceId && savedBuild?.staged ? savedBuild : undefined,
+  }
+  rememberPending(pending)
+  let keep = false
+  try {
+    let job
+    if (!resume) {
+      try {
+        job = await api(body.sourceId ? 'import' : 'prepare', { ...body, requestId: pending.id })
+      } catch (err) {
+        // Check the original ID instead of resending a potentially paid request.
+        if (!err.transient) throw err
+      }
+    }
+    await follow(job || (await jobStatus(pending.id)), pending)
+  } catch (err) {
+    keep = !!err.transient || (err.status === 401 && !!resume)
+    throw err
+  } finally {
+    if (!keep) rememberPending(null)
+  }
+}
+async function follow(job, { editFirst, build }) {
   while (job.state === 'working') {
     if (job.stage === 'prepare') {
       $('building').hidden = false
@@ -729,7 +808,7 @@ async function follow(job, editFirst = false) {
     }
     note(job.status + '…')
     await new Promise((resolve) => setTimeout(resolve, 750))
-    job = await api('job?id=' + job.id)
+    job = await jobStatus(job.id)
   }
   if (job.state === 'ready') {
     source = job
@@ -768,6 +847,19 @@ async function follow(job, editFirst = false) {
   }
   if (job.state !== 'done') throw Error(job.message)
   user.remaining = job.remaining
+  if (!user.hosted && build?.staged && job.project.clone && project.generation !== job.project.generation) {
+    const draft = await readBuild(user.owner, build.archive, true)
+    project =
+      draft?.project.generation === job.project.generation
+        ? draft.project
+        : cleanProject({
+            generation: job.project.generation,
+            theme: job.project.theme,
+            clone: true,
+            fields: {},
+          })
+    savedBuild = build
+  }
   const design = savedBuild?.staged && job.project.clone && project.generation === job.project.generation
   if (design) {
     releaseClone()
@@ -892,23 +984,22 @@ async function prepare(editFirst = false) {
   const body = url ? { url } : file ? { file } : { template: Number($('template').value) }
   await runImport(async () => {
     if (file && !url && !user.hosted && (await resumeBuild(file))) return
-    await follow(await api('prepare', { ...body, requestId: crypto.randomUUID() }), editFirst)
+    await trackJob(body, editFirst)
   })
 }
 async function match() {
   await runImport(async () => {
     const file = $('headshot').files[0]
     if (!interview) portrait = file ? await imageData(file) : null
-    await follow(
-      await api('import', {
-        sourceId: source.id,
-        provider: user.ai,
-        requestId: crypto.randomUUID(),
-        text: $('resume').value.trim(),
-        round: interview?.round,
-        answers: interview ? answers : undefined,
-      }),
-    )
+    if (portrait && savedBuild?.staged)
+      checkImages({ ...project.fields, portrait }, project.imageEdits, project.layers)
+    await trackJob({
+      sourceId: source.id,
+      provider: user.ai,
+      text: $('resume').value.trim(),
+      round: interview?.round,
+      answers: interview ? answers : undefined,
+    })
   })
 }
 function answer(value) {
@@ -1056,7 +1147,7 @@ $('auth').onsubmit = async (event) => {
   const body = Object.fromEntries(new FormData($('auth')))
   for (const element of $('auth').elements) element.disabled = true
   try {
-    await api(button.value, body)
+    await api(button?.value || 'login', body)
     location.reload()
   } catch (err) {
     $('authError').textContent = err.message
@@ -1066,7 +1157,7 @@ $('auth').onsubmit = async (event) => {
 }
 $('logout').onclick = async () => {
   try {
-    persist()
+    if (saveTimer) persist()
     await api('logout', {})
     location.reload()
   } catch (err) {
@@ -1093,11 +1184,14 @@ async function init() {
           : 'Run Connect OpenAI.cmd in your Normie folder, then refresh Studio.'
   key = 'normie-studio-v1-' + user.owner
   site = me.site
-  const incoming = sessionStorage.getItem('normieReference')
-  if (incoming) {
-    $('reference').value = incoming
-    sessionStorage.removeItem('normieReference')
-  }
+  let incoming
+  try {
+    incoming = sessionStorage.getItem('normieReference')
+    if (incoming) {
+      $('reference').value = incoming
+      sessionStorage.removeItem('normieReference')
+    }
+  } catch {}
   let draft
   try {
     draft = JSON.parse(localStorage.getItem(key))
@@ -1150,7 +1244,8 @@ async function init() {
     }
   }
   price()
-  if (me.job) await runImport(() => follow({ id: me.job, state: 'working', status: 'Resuming import' }))
+  const pending = pendingJob()
+  if (pending || me.job) await runImport(() => trackJob(null, false, pending || { id: me.job }))
   else if (file && !$('prepare').disabled) await prepare(editFirst)
   else if (file)
     note(

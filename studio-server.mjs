@@ -1,24 +1,45 @@
 import { createServer } from 'node:http'
-import { resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { hostedConfig } from './hosted-config.mjs'
 import { createStudio } from './studio.mjs'
 
-// Expose only this listener behind the TLS proxy. The ZIP builder has a separate local listener.
-const base = new URL(process.env.NORMIE_STUDIO_ORIGIN)
-if (base.protocol !== 'https:' || base.href !== base.origin + '/') {
-  throw Error('NORMIE_STUDIO_ORIGIN must be the full HTTPS origin of the editor.')
+// Only this listener belongs behind the TLS proxy. The ZIP builder stays private.
+const config = hostedConfig()
+const studio = createStudio(config)
+const server = createServer({ requestTimeout: 120000, headersTimeout: 10000 }, studio)
+
+server.on('error', (err) => {
+  console.error('Studio listener failed (%s). Check NORMIE_STUDIO_PORT.', err.code || 'unknown')
+  process.exitCode = 1
+  studio.close()
+})
+server.listen(config.port, '127.0.0.1', () => {
+  console.log('Portfolio studio listening on 127.0.0.1:' + config.port)
+  if (!config.domain) console.warn('Templates only. Configure NORMIE_SITES_DOMAIN to enable URL captures.')
+  if (!studio.ready()) console.warn('Studio is not ready. Check the AI provider and data directory.')
+})
+
+// Stop admitting jobs but keep status polling available while existing imports
+// finish. Allow two normal poll intervals to collect a final charged response.
+// The service supervisor can still terminate a stuck browser or long queue.
+let stopping = false
+async function shutdown() {
+  if (stopping) return
+  stopping = true
+  const deadline = setTimeout(() => {
+    console.error('Studio shutdown timed out with unfinished work.')
+    process.exit(1)
+  }, 360000)
+  deadline.unref()
+  try {
+    if (await studio.drain()) await delay(2000)
+    await new Promise((resolve) => server.close(resolve))
+    studio.close()
+    clearTimeout(deadline)
+  } catch {
+    console.error('Studio shutdown failed.')
+    process.exitCode = 1
+  }
 }
-const domain = (process.env.NORMIE_SITES_DOMAIN || '').toLowerCase()
-if (
-  domain &&
-  (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain) ||
-    base.hostname === domain ||
-    base.hostname.endsWith('.' + domain))
-) {
-  throw Error('Use a separate portfolio domain, such as example-sites.org.')
-}
-const directory = resolve(process.env.NORMIE_DATA_DIR || 'work/hosted-studio')
-const studio = createStudio({ origin: base.origin, domain, directory })
-const port = Number(process.env.NORMIE_STUDIO_PORT || 4179)
-const server = createServer({ requestTimeout: 30000, headersTimeout: 10000 }, studio)
-server.listen(port, '127.0.0.1', () => console.log('Portfolio studio listening on 127.0.0.1:' + port))
-server.on('close', studio.close)
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)

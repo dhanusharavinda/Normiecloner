@@ -25,7 +25,8 @@ if (
   !lock.equals(readFileSync(marker)) ||
   !existsSync(join(runtime, 'node_modules/next/dist/bin/next'))
 ) {
-  const args = ['ci', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline']
+  // The verifier requires the platform-specific SWC, Lightning CSS and Tailwind binaries.
+  const args = ['ci', '--include=optional', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline']
   const windows = process.platform === 'win32'
   const env = {
     ...withoutOpenAIKey(),

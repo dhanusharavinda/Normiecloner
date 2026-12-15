@@ -63,7 +63,11 @@ async function serve(s, req, res) {
     res.writeHead(code, { 'Content-Type': 'text/plain' })
     res.end(code === 404 ? 'This page or file was not captured.' : 'Unavailable')
   }
-  if (req.headers.host !== s.host || !['GET', 'HEAD'].includes(req.method) || req.headers['service-worker'])
+  if (
+    req.headers.host?.toLowerCase() !== s.host ||
+    !['GET', 'HEAD'].includes(req.method) ||
+    req.headers['service-worker']
+  )
     return deny()
   const url = new URL(req.url, s.base)
   if (url.origin !== s.base) return deny()
@@ -307,7 +311,7 @@ async function open(file, parent, portfolio) {
 const playbacks = new Map(),
   playbackHosts = new Map()
 export function portfolioHost(req, res) {
-  const session = playbackHosts.get(req.headers.host)
+  const session = playbackHosts.get(req.headers.host?.toLowerCase())
   if (!session) return false
   serve(session, req, res).catch(() => res.destroy())
   return true
@@ -315,7 +319,8 @@ export function portfolioHost(req, res) {
 export async function playPortfolio(file, parent, { domain, script, generation, owner, version, getVideo }) {
   const id = [file, parent, owner, generation, version].join('\n')
   if (!playbacks.has(id)) {
-    if (playbacks.size >= 128) throw Error('No more free playback sessions.')
+    if (playbacks.size >= 128)
+      throw Object.assign(Error('Playback is busy. Please try again shortly.'), { status: 503 })
     playbacks.set(
       id,
       open(file, parent, { id, domain, script, owner, version, getVideo }).catch((error) => {

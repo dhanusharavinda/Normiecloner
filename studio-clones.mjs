@@ -1,6 +1,7 @@
 import { resolve, join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { readdir, stat, unlink } from 'node:fs/promises'
+import { statSync } from 'node:fs'
+import { readdir, rmdir, stat, unlink } from 'node:fs/promises'
 import { playPortfolio, closePortfolios } from './preview-server.mjs'
 import { createVideos } from './studio-videos.mjs'
 import { installClone } from './portfolio/clone-runtime.mjs'
@@ -35,11 +36,14 @@ export function createClones(db, directory, domain, spend) {
   const videos = createVideos(db, directory)
   db.exec(`CREATE TABLE IF NOT EXISTS studio_clones (
     owner TEXT NOT NULL, generation TEXT NOT NULL, archive TEXT NOT NULL, host TEXT NOT NULL,
-    slots TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(owner,generation))`)
+    slots TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(owner,generation));
+    CREATE INDEX IF NOT EXISTS studio_clones_archive ON studio_clones(archive,owner,created DESC)`)
   const put = db.prepare('INSERT INTO studio_clones VALUES (?,?,?,?,?,?)')
   const match = 'EXISTS (SELECT 1 FROM import_receipts r WHERE r.owner=c.owner AND r.request=c.generation)'
   const find = db.prepare(
-    'SELECT archive,host,slots,' + match + ' AS matched FROM studio_clones c WHERE owner=? AND generation=?',
+    'SELECT archive,host,slots,created,' +
+      match +
+      ' AS matched FROM studio_clones c WHERE owner=? AND generation=?',
   )
   const saved = db.prepare(
     'SELECT generation,' +
@@ -50,18 +54,47 @@ export function createClones(db, directory, domain, spend) {
     'UPDATE studio_clones SET slots=?, created=? WHERE owner=? AND generation=? AND archive=?',
   )
   const inUse = db.prepare('SELECT 1 FROM studio_clones WHERE archive=? LIMIT 1')
+  const touch = db.prepare('UPDATE studio_clones SET created=? WHERE owner=? AND generation=?')
+  const published = db.prepare('SELECT 1 FROM sites WHERE owner=? AND version=?')
+  let closed = false
+  function available(archive) {
+    if (!/^[a-f0-9]{64}$/.test(archive)) return false
+    const meta = statSync(join(folder, archive + '.zip'), { throwIfNoEntry: false })
+    return meta?.isFile() && meta.size > 0
+  }
   const dropOld = db.prepare(`DELETE FROM studio_clones WHERE created < ? AND NOT EXISTS (
     SELECT 1 FROM sites WHERE sites.owner=studio_clones.owner
     AND json_extract(sites.project,'$.generation')=studio_clones.generation)`)
   async function sweep() {
+    if (closed) return
     dropOld.run(Date.now() - 90 * 86400000)
     await videos.sweep()
+    // A hard stop can leave an interrupted packing job behind. Reclaim
+    // only generated archives. Leave unfamiliar contents and symlinks alone.
+    const captures = resolve(directory, 'captures')
+    const drafts = await readdir(captures, { withFileTypes: true }).catch(() => [])
+    for (const draft of drafts) {
+      if (closed) return
+      if (!draft.isDirectory() || !/^draft-[a-zA-Z0-9]{6}$/.test(draft.name)) continue
+      const path = join(captures, draft.name)
+      const info = await stat(path).catch(() => null)
+      if (!info || Date.now() - info.mtimeMs <= 86400000) continue
+      await unlink(join(path, 'source.zip')).catch(() => {})
+      await rmdir(path).catch(() => {})
+    }
     const files = await readdir(folder).catch(() => [])
     for (const file of files) {
-      if (!/^[a-f0-9]{64}\.zip$/.test(file)) continue
+      if (closed) return
+      const partial = /^\.capture-[a-f0-9-]{36}\.part$/.test(file)
+      if (!partial && !/^[a-f0-9]{64}\.zip$/.test(file)) continue
       const path = join(folder, file)
       const metadata = await stat(path).catch(() => null)
-      if (metadata && Date.now() - metadata.mtimeMs > 86400000 && !inUse.get(file.slice(0, -4)))
+      if (
+        !closed &&
+        metadata &&
+        Date.now() - metadata.mtimeMs > 86400000 &&
+        (partial || !inUse.get(file.slice(0, -4)))
+      )
         await unlink(path).catch(() => {})
     }
   }
@@ -70,7 +103,7 @@ export function createClones(db, directory, domain, spend) {
   // An editable local design has a private playback ID but no import receipt.
   // Reuse it for the same archive so layer IDs and uploaded media stay valid.
   function stage(owner, design) {
-    if (!/^[a-f0-9]{64}$/.test(design.archive)) throw Error('Missing capture')
+    if (!available(design.archive)) throw Error('Missing capture')
     const pending = saved.all(owner, design.archive).find((row) => !row.matched)
     // Animated pages can expose a different number or order of elements
     // on every visit. Match the exact slot list that the owner edited.
@@ -88,7 +121,9 @@ export function createClones(db, directory, domain, spend) {
     return { generation, elements }
   }
   function saveClone(owner, generation, period, design, bindings, omit) {
-    if (!/^[a-f0-9]{64}$/.test(design.archive)) throw Error('Missing capture')
+    // Losing the playback volume between capture and matching must not
+    // charge a credit for a draft that cannot open.
+    if (!available(design.archive)) throw Error('Missing capture')
     db.exec('BEGIN')
     try {
       const slots = JSON.stringify(describe(design, bindings, omit))
@@ -101,16 +136,17 @@ export function createClones(db, directory, domain, spend) {
       throw error
     }
   }
-  function lookup(owner, id) {
+  function lookup(owner, id, editing = true) {
     const row = typeof id === 'string' && find.get(owner, id)
-    if (!row)
+    if (!row || !available(row.archive))
       throw Object.assign(Error('This editable build is no longer available. Reopen the original clone.'), {
         status: 404,
       })
+    if (editing && Date.now() - row.created > 86400000) touch.run(Date.now(), owner, id)
     return row
   }
   async function view(owner, id, parent, publication) {
-    const row = lookup(owner, id)
+    const row = lookup(owner, id, !publication)
     const file = join(folder, row.archive + '.zip')
     const visuals = row.matched ? adapter(row.host) : null
     const prefix =
@@ -128,12 +164,20 @@ export function createClones(db, directory, domain, spend) {
       version: row.matched ? publication?.version : 'design',
       getVideo: videos.playback(owner, id, publication),
     })
+    // The ZIP opens asynchronously. A new publication or shutdown may have
+    // revoked the version before the playback listener finished opening.
+    if (closed || (publication && !published.get(owner, publication.version))) {
+      closePortfolios(folder + sep, owner, row.matched ? publication?.version : 'design')
+      throw Object.assign(Error('This portfolio is no longer available.'), { status: 404 })
+    }
     return { url, host: row.host, slots: JSON.parse(row.slots), designOnly: !row.matched }
   }
   return {
     saveClone,
+    sweep,
     stage,
     matched(owner, archive) {
+      if (!available(archive)) return []
       return saved
         .all(owner, archive)
         .filter((row) => row.matched)
@@ -146,6 +190,7 @@ export function createClones(db, directory, domain, spend) {
       closePortfolios(folder + sep, owner, version)
     },
     close() {
+      closed = true
       clearInterval(timer)
       closePortfolios(folder + sep)
     },
